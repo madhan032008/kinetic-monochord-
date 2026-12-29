@@ -79,7 +79,7 @@
   // Six progressively challenging acoustic levels for Level Selection
   const LEVELS = [
     { id: 1, numeral: "I",   name: "First Pulse",       ratios: ["1:2"],                                                                      targetHits: 1,  duration: 24.0, perfectTol: 18, goodTol: 42, desc: "Learn Bridge Alignment (1:2)", tutorial: true },
-    { id: 2, numeral: "II",  name: "Pythagorean Fifth", ratios: ["1:1", "1:2", "2:3", "3:4"],                                               targetHits: 6,  duration: 8.0, perfectTol: 14, goodTol: 32, desc: "Adds 2:3 & 3:4" },
+    { id: 2, numeral: "II",  name: "Split Lanes",       ratios: ["2:3", "3:4", "1:2"],                                                      targetHits: 3,  duration: 16.0, perfectTol: 15, goodTol: 34, desc: "Two bridges • Two exact ratios", dualLane: true },
     { id: 3, numeral: "III", name: "Just Thirds",       ratios: ["1:1", "1:2", "2:3", "3:4", "4:5", "5:6"],                                 targetHits: 7,  duration: 7.2, perfectTol: 13, goodTol: 29, desc: "Adds 4:5 & 5:6" },
     { id: 4, numeral: "IV",  name: "Harmonic Sixths",   ratios: ["1:2", "2:3", "3:4", "4:5", "5:6", "3:5", "8:9"],                          targetHits: 8,  duration: 6.4, perfectTol: 12, goodTol: 26, desc: "Adds 3:5 & 8:9" },
     { id: 5, numeral: "V",   name: "Overtones",         ratios: ["1:2", "2:3", "3:4", "4:5", "3:5", "1:3", "2:5"],                          targetHits: 9,  duration: 5.6, perfectTol: 11, goodTol: 24, desc: "Adds 1:3 & 2:5" },
@@ -1902,8 +1902,9 @@
       this.levelHits = 0;
       this.lastStarsEarned = 0;
 
-      // Current harmonic challenge
+      // Current harmonic challenge (plus secondary ratio for dual-lane Level 2)
       this.targetHarmonic = HARMONICS[5]; // 2:3 Perfect 5th
+      this.secondaryTargetHarmonic = HARMONICS[8]; // 1:2 Octave
       this.targetTimer = 0;
       this.targetDuration = 7.5;
       this.targetQueue = [];
@@ -2388,6 +2389,12 @@
         choice = candidates[(candidates.indexOf(choice) + 1 + Math.floor(Math.random() * (candidates.length - 1))) % candidates.length];
       }
       this.targetHarmonic = choice;
+      if (level.dualLane) {
+        const others = candidates.filter((h) => h.id !== choice.id);
+        this.secondaryTargetHarmonic = others.length > 0
+          ? others[Math.floor(Math.random() * others.length)]
+          : HARMONICS[8];
+      }
       this.targetDuration = level.duration;
       this.targetTimer = this.targetDuration;
     }
@@ -2424,9 +2431,18 @@
       const perfectTol = level.perfectTol;
       const goodTol = level.goodTol;
 
+      // In dual-lane Stage II, check the secondary upper bridge against its own target ratio
+      let dualAligned = true;
+      let secCentsErr = 0;
+      if (level.dualLane) {
+        const secFreq = ratioToFreq(this.secondaryBridge.ratio);
+        secCentsErr = Math.abs(centsBetween(secFreq, ratioToFreq(this.secondaryTargetHarmonic.ratio)));
+        dualAligned = secCentsErr <= goodTol;
+      }
+
       this.attempts++;
 
-      if (centsErr <= perfectTol) {
+      if (centsErr <= perfectTol && (!level.dualLane || secCentsErr <= perfectTol)) {
         // PERFECT RESONANCE
         this.hits++;
         this.perfects++;
@@ -2458,7 +2474,7 @@
         this.flashColor = PALETTE.brassLight;
         this.addFloater(bx, STRING_CONFIG.y - 78, `HARMONIC LOCK  +${gained}`, PALETTE.brassLight, 22);
         this.advanceAfterHit();
-      } else if (centsErr <= goodTol) {
+      } else if (centsErr <= goodTol && dualAligned) {
         // GOOD HARMONIC MATCH
         this.hits++;
         this.combo++;
@@ -3117,7 +3133,28 @@
       );
 
       // Clean, step-by-step beginner guidance for Level 1 (Objective & Progression)
-      if (lvl.tutorial) {
+      if (lvl.dualLane) {
+        const secDiv = calculateStringDivision(this.secondaryBridge.ratio, this.secondaryTargetHarmonic, lvl.perfectTol, lvl.goodTol);
+        const hintW = 584;
+        const hintH = 26;
+        const hintX = LOGICAL_WIDTH / 2 - hintW / 2;
+        const hintY = pillY + 30;
+        const bothOk = div.isCloseMatch && secDiv.isCloseMatch;
+        drawRoundedRect(ctx, hintX, hintY, hintW, hintH, 13);
+        ctx.fillStyle = bothOk ? "rgba(244, 211, 140, 0.16)" : "rgba(10, 14, 20, 0.84)";
+        ctx.fill();
+        ctx.strokeStyle = bothOk ? PALETTE.brassLight : "rgba(59, 232, 208, 0.45)";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        ctx.font = "bold 11px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = bothOk ? PALETTE.brassLight : PALETTE.teal;
+        ctx.fillText(
+          `DUAL LANE  •  TOP [Q/E]: ${this.secondaryTargetHarmonic.label} (${secDiv.isExactMatch ? "LOCKED" : formatSignedCents(secDiv.centsError)})  •  BOT [A/D]: ${this.targetHarmonic.label} (${div.isExactMatch ? "LOCKED" : formatSignedCents(div.centsError)})`,
+          LOGICAL_WIDTH / 2,
+          hintY + 13.5
+        );
+      } else if (lvl.tutorial) {
         const stepMsg = div.isExactMatch
           ? "STEP 2/2: Exact 1:2 match! Press SPACE or click the string to pluck & complete Level 1"
           : div.isCloseMatch
@@ -3252,14 +3289,30 @@
         const sLeft = ratioToX(this.secondaryBridge.minRatio);
         const sRight = ratioToX(this.secondaryBridge.maxRatio);
         const sY = this.secondaryBridge.trackY;
+        const isDual = this.state === STATE.GAMEPLAY && this.getCurrentLevel().dualLane;
         ctx.save();
         ctx.beginPath();
         ctx.moveTo(sLeft, sY);
         ctx.lineTo(sRight, sY);
-        ctx.strokeStyle = "rgba(59, 232, 208, 0.22)";
-        ctx.lineWidth = 3;
+        ctx.strokeStyle = isDual ? "rgba(59, 232, 208, 0.45)" : "rgba(59, 232, 208, 0.22)";
+        ctx.lineWidth = isDual ? 4 : 3;
         ctx.stroke();
         this.secondaryBridge.drawTrackBumpers(ctx);
+
+        // Draw secondary target marker along the upper split lane in Level 2
+        if (isDual && this.nextTargetDelay <= 0) {
+          const stx = ratioToX(this.secondaryTargetHarmonic.ratio);
+          ctx.beginPath();
+          ctx.arc(stx, sY, 13, 0, Math.PI * 2);
+          ctx.strokeStyle = PALETTE.teal;
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+          ctx.font = "bold 10px ui-monospace, Consolas, monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = PALETTE.teal;
+          ctx.fillText(this.secondaryTargetHarmonic.label, stx, sY - 22);
+        }
 
         const sbx = this.secondaryBridge.getX();
         drawRoundedRect(ctx, sbx - 11, sY - 9, 22, 18, 4);
