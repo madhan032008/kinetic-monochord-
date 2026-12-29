@@ -519,11 +519,49 @@
       this.width = width;
       this.height = height;
       this.cache = this._buildSoundboardCache();
-      this.motes = this._createAmbientMotes(26);
+      this.motes = this._createAmbientMotes(28);
+      this.windStreams = this._createWindStreams(8);
+      this.gears = [
+        // Left tower interlocking gear train
+        { x: 102, y: 342, r: 34, teeth: 12, speed: 0.42, phase: 0,    color: "rgba(201, 151, 76, 0.34)" },
+        { x: 152, y: 374, r: 22, teeth: 8,  speed: -0.63, phase: 0.35, color: "rgba(123, 88, 37, 0.42)" },
+        // Right tower interlocking gear train
+        { x: 1178, y: 342, r: 34, teeth: 12, speed: -0.42, phase: 0.2, color: "rgba(201, 151, 76, 0.34)" },
+        { x: 1128, y: 374, r: 22, teeth: 8,  speed: 0.63,  phase: 0.5, color: "rgba(123, 88, 37, 0.42)" },
+        // Center slow escapement gear behind rosette
+        { x: width / 2, y: STRING_CONFIG.y, r: 96, teeth: 24, speed: 0.14, phase: 0, color: "rgba(217, 167, 90, 0.10)" },
+      ];
+      this.turbines = [
+        // Distant ridge silhouette windmills
+        { x: 268, y: 248, r: 42, blades: 4, speed: 0.55, phase: 0.4,  distant: true },
+        { x: 1012, y: 236, r: 48, blades: 4, speed: -0.48, phase: 1.1, distant: true },
+        // Hero brass & canvas-sail turbines flanking the monochord towers
+        { x: 74,   y: 196, r: 58, blades: 6, speed: 0.92, phase: 0.1,  distant: false },
+        { x: 1206, y: 196, r: 58, blades: 6, speed: -0.88, phase: 0.7, distant: false },
+      ];
+      this.windPhase = 0;
+      this.windSpeed = 1.0;
       this.energy = 0;
       this.time = 0;
       this.pointerX = width / 2;
       this.pointerY = height / 2;
+    }
+
+    _createWindStreams(count) {
+      const streams = [];
+      for (let i = 0; i < count; i++) {
+        streams.push({
+          x: Math.random() * this.width,
+          y: 92 + (i / count) * 510 + (Math.random() - 0.5) * 32,
+          len: 120 + Math.random() * 190,
+          speed: 52 + Math.random() * 68,
+          amp: 6 + Math.random() * 10,
+          freq: 0.012 + Math.random() * 0.008,
+          phase: Math.random() * Math.PI * 2,
+          alpha: 0.05 + Math.random() * 0.08,
+        });
+      }
+      return streams;
     }
 
     _createAmbientMotes(count) {
@@ -589,6 +627,140 @@
       // Recessed acoustic rosette ring centered behind the string
       const cx = this.width / 2;
       const cy = STRING_CONFIG.y;
+
+      // Distant misty mountain/highland ridge silhouettes for atmospheric depth
+      c.save();
+      c.beginPath();
+      c.moveTo(0, 320);
+      c.lineTo(140, 272);
+      c.lineTo(310, 294);
+      c.lineTo(480, 248);
+      c.lineTo(660, 286);
+      c.lineTo(840, 242);
+      c.lineTo(1030, 278);
+      c.lineTo(1180, 258);
+      c.lineTo(this.width, 296);
+      c.lineTo(this.width, this.height);
+      c.lineTo(0, this.height);
+      c.closePath();
+      c.fillStyle = "rgba(18, 23, 31, 0.52)";
+      c.fill();
+
+      // Secondary lower ridge line
+      c.beginPath();
+      c.moveTo(0, 344);
+      c.lineTo(220, 312);
+      c.lineTo(410, 336);
+      c.lineTo(640, 304);
+      c.lineTo(870, 334);
+      c.lineTo(1110, 310);
+      c.lineTo(this.width, 332);
+      c.lineTo(this.width, this.height);
+      c.lineTo(0, this.height);
+      c.closePath();
+      c.fillStyle = "rgba(12, 16, 22, 0.62)";
+      c.fill();
+      c.restore();
+
+      // Distant windmill masts anchored on the ridges
+      c.save();
+      c.strokeStyle = "rgba(123, 108, 86, 0.25)";
+      c.lineWidth = 3;
+      c.beginPath();
+      c.moveTo(268, 248);
+      c.lineTo(268, 324);
+      c.moveTo(1012, 236);
+      c.lineTo(1012, 320);
+      c.stroke();
+      c.restore();
+
+      // Lower mechanical cantilevered platforms & cross-braced truss girder
+      c.save();
+      const trussY = 570;
+      const trussH = 52;
+      c.fillStyle = "rgba(14, 17, 22, 0.88)";
+      c.fillRect(108, trussY, this.width - 216, trussH);
+      c.strokeStyle = "rgba(217, 167, 90, 0.24)";
+      c.lineWidth = 1.4;
+      c.strokeRect(108, trussY, this.width - 216, trussH);
+      // Diagonal truss cross-bracing
+      c.beginPath();
+      for (let x = 108; x < this.width - 216; x += 64) {
+        c.moveTo(x, trussY);
+        c.lineTo(x + 64, trussY + trussH);
+        c.moveTo(x + 64, trussY);
+        c.lineTo(x, trussY + trussH);
+      }
+      c.strokeStyle = "rgba(217, 167, 90, 0.14)";
+      c.lineWidth = 1;
+      c.stroke();
+
+      // Left & right flanking steel-and-brass turbine support towers & catwalks
+      const towers = [74, 1206];
+      for (const tx of towers) {
+        // Tapered lattice tower leg
+        c.beginPath();
+        c.moveTo(tx - 10, 196);
+        c.lineTo(tx - 26, this.height - 44);
+        c.moveTo(tx + 10, 196);
+        c.lineTo(tx + 26, this.height - 44);
+        c.strokeStyle = "rgba(201, 151, 76, 0.36)";
+        c.lineWidth = 2.2;
+        c.stroke();
+
+        // Horizontal tower rungs
+        c.beginPath();
+        for (let ry = 236; ry < this.height - 48; ry += 34) {
+          const spread = 10 + ((ry - 196) / 480) * 16;
+          c.moveTo(tx - spread, ry);
+          c.lineTo(tx + spread, ry);
+        }
+        c.strokeStyle = "rgba(201, 151, 76, 0.22)";
+        c.lineWidth = 1.1;
+        c.stroke();
+
+        // Cantilevered mechanical platform shelf
+        const platW = 132;
+        const px = tx < this.width / 2 ? 0 : this.width - platW;
+        drawRoundedRect(c, px, 560, platW, 18, 3);
+        c.fillStyle = "rgba(32, 30, 26, 0.92)";
+        c.fill();
+        c.strokeStyle = "rgba(217, 167, 90, 0.36)";
+        c.lineWidth = 1.2;
+        c.stroke();
+      }
+
+      // Tension guy-wires anchoring the monochord nut & pin posts to the outer platforms
+      c.beginPath();
+      c.moveTo(STRING_CONFIG.xLeft, 306);
+      c.lineTo(36, 560);
+      c.moveTo(STRING_CONFIG.xRight, 306);
+      c.lineTo(this.width - 36, 560);
+      c.strokeStyle = "rgba(244, 211, 140, 0.16)";
+      c.lineWidth = 1;
+      c.stroke();
+
+      // Arched string-support pylons rising gently from left & right ends of the deck
+      c.strokeStyle = "rgba(217, 167, 90, 0.26)";
+      c.lineWidth = 2;
+      c.beginPath();
+      c.moveTo(STRING_CONFIG.xLeft, 306);
+      c.quadraticCurveTo(STRING_CONFIG.xLeft + 18, 250, STRING_CONFIG.xLeft, 216);
+      c.moveTo(STRING_CONFIG.xRight, 306);
+      c.quadraticCurveTo(STRING_CONFIG.xRight - 18, 250, STRING_CONFIG.xRight, 216);
+      c.stroke();
+      // Small guide pulley rings at top of each pylon
+      for (const px of [STRING_CONFIG.xLeft, STRING_CONFIG.xRight]) {
+        c.beginPath();
+        c.arc(px, 214, 7, 0, Math.PI * 2);
+        c.fillStyle = "#161a22";
+        c.fill();
+        c.strokeStyle = "rgba(244, 211, 140, 0.45)";
+        c.lineWidth = 1.5;
+        c.stroke();
+      }
+      c.restore();
+
       c.save();
       c.translate(cx, cy);
       for (let r = 92; r <= 232; r += 28) {
@@ -693,10 +865,31 @@
       this.pointerX = lerp(this.pointerX, pointerX, Math.min(1, dt * 6));
       this.pointerY = lerp(this.pointerY, pointerY, Math.min(1, dt * 6));
 
+      // Gentle gusting wind modulation boosted by string resonance
+      this.windPhase += dt * 0.45;
+      this.windSpeed = 0.85 + Math.sin(this.windPhase) * 0.25 + energy * 0.85;
+
+      // Advance decorative gears & wind turbines
+      for (let i = 0; i < this.gears.length; i++) {
+        this.gears[i].phase += this.gears[i].speed * this.windSpeed * dt;
+      }
+      for (let i = 0; i < this.turbines.length; i++) {
+        this.turbines[i].phase += this.turbines[i].speed * this.windSpeed * dt;
+      }
+
+      // Advance flowing wind stream ribbons
+      for (let i = 0; i < this.windStreams.length; i++) {
+        const ws = this.windStreams[i];
+        ws.x += ws.speed * this.windSpeed * dt;
+        if (ws.x - ws.len > this.width) {
+          ws.x = -ws.len * 0.4;
+        }
+      }
+
       const speedBoost = 1 + energy * 1.4;
       for (let i = 0; i < this.motes.length; i++) {
         const m = this.motes[i];
-        m.x += m.vx * dt * speedBoost + Math.sin(time * 0.7 + m.phase) * 4 * dt;
+        m.x += (m.vx + 18 * this.windSpeed) * dt * speedBoost + Math.sin(time * 0.7 + m.phase) * 4 * dt;
         m.y += m.vy * dt * speedBoost;
 
         if (m.y < -12) {
@@ -708,11 +901,140 @@
       }
     }
 
+    _drawGear(ctx, g) {
+      ctx.save();
+      ctx.translate(g.x, g.y);
+      ctx.rotate(g.phase);
+      const outer = g.r + 6;
+      const inner = g.r - 2;
+      const step = (Math.PI * 2) / g.teeth;
+
+      ctx.beginPath();
+      for (let i = 0; i < g.teeth; i++) {
+        const a0 = i * step;
+        const a1 = a0 + step * 0.22;
+        const a2 = a0 + step * 0.48;
+        const a3 = a0 + step * 0.72;
+        if (i === 0) ctx.moveTo(Math.cos(a0) * inner, Math.sin(a0) * inner);
+        else ctx.lineTo(Math.cos(a0) * inner, Math.sin(a0) * inner);
+        ctx.lineTo(Math.cos(a1) * outer, Math.sin(a1) * outer);
+        ctx.lineTo(Math.cos(a2) * outer, Math.sin(a2) * outer);
+        ctx.lineTo(Math.cos(a3) * inner, Math.sin(a3) * inner);
+      }
+      ctx.closePath();
+      ctx.fillStyle = g.color;
+      ctx.fill();
+      ctx.strokeStyle = "rgba(244, 211, 140, 0.22)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Inner spoked ring & axle hub
+      ctx.beginPath();
+      ctx.arc(0, 0, g.r * 0.52, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(244, 211, 140, 0.2)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(4, g.r * 0.16), 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(18, 20, 26, 0.9)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(244, 211, 140, 0.45)";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    _drawTurbine(ctx, t) {
+      ctx.save();
+      ctx.translate(t.x, t.y);
+      ctx.rotate(t.phase);
+      const step = (Math.PI * 2) / t.blades;
+
+      for (let i = 0; i < t.blades; i++) {
+        ctx.save();
+        ctx.rotate(i * step);
+        if (t.distant) {
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(t.r, 0);
+          ctx.strokeStyle = "rgba(201, 178, 140, 0.22)";
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+
+          ctx.fillStyle = "rgba(217, 196, 160, 0.08)";
+          ctx.fillRect(t.r * 0.24, -4, t.r * 0.72, 8);
+        } else {
+          // Brass spar
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(t.r, 0);
+          ctx.strokeStyle = "rgba(217, 167, 90, 0.6)";
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+
+          // Canvas sail vane
+          ctx.beginPath();
+          ctx.moveTo(t.r * 0.22, -2);
+          ctx.lineTo(t.r * 0.94, -12);
+          ctx.lineTo(t.r * 0.94, 4);
+          ctx.lineTo(t.r * 0.22, 2);
+          ctx.closePath();
+          ctx.fillStyle = "rgba(244, 232, 206, 0.14)";
+          ctx.fill();
+          ctx.strokeStyle = "rgba(244, 211, 140, 0.34)";
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Central hub cap
+      ctx.beginPath();
+      ctx.arc(0, 0, t.distant ? 4 : 7.5, 0, Math.PI * 2);
+      ctx.fillStyle = t.distant ? "rgba(180, 160, 128, 0.3)" : PALETTE.brassDark;
+      ctx.fill();
+      if (!t.distant) {
+        ctx.strokeStyle = PALETTE.brassLight;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     render(ctx) {
-      // 1. Static cached procedural soundboard
+      // 1. Static cached procedural soundboard & kinetic structure
       ctx.drawImage(this.cache, 0, 0);
 
-      // 2. Dynamic rosette resonance glow synced to string energy & time
+      // 2. Distant & hero rotating wind turbines
+      for (let i = 0; i < this.turbines.length; i++) {
+        this._drawTurbine(ctx, this.turbines[i]);
+      }
+
+      // 3. Interlocking decorative brass gears
+      for (let i = 0; i < this.gears.length; i++) {
+        this._drawGear(ctx, this.gears[i]);
+      }
+
+      // 4. Flowing atmospheric wind stream ribbons
+      ctx.save();
+      ctx.lineWidth = 1.1;
+      for (let i = 0; i < this.windStreams.length; i++) {
+        const ws = this.windStreams[i];
+        ctx.beginPath();
+        for (let s = 0; s <= 12; s++) {
+          const px = ws.x - ws.len * (s / 12);
+          const py = ws.y + Math.sin(px * ws.freq + ws.phase) * ws.amp;
+          if (s === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.strokeStyle = i % 2 === 0 ? PALETTE.ivoryMuted : PALETTE.teal;
+        ctx.globalAlpha = ws.alpha * (0.8 + this.energy * 0.65);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // 5. Dynamic rosette resonance glow synced to string energy & time
       const breathe = 0.5 + 0.5 * Math.sin(this.time * 1.15);
       const glowRadius = 210 + breathe * 44 + this.energy * 110;
       const glowAlpha = 0.055 + breathe * 0.025 + this.energy * 0.14;
@@ -726,7 +1048,7 @@
       ctx.fillStyle = rosetteGlow;
       ctx.fillRect(0, 0, this.width, this.height);
 
-      // 3. Subtle moving pointer key-light over the chamber
+      // 6. Subtle moving pointer key-light over the chamber
       const keyLight = ctx.createRadialGradient(
         this.pointerX, this.pointerY, 12,
         this.pointerX, this.pointerY, 240
@@ -736,7 +1058,7 @@
       ctx.fillStyle = keyLight;
       ctx.fillRect(0, 0, this.width, this.height);
 
-      // 4. Drifting acoustic dust motes
+      // 7. Drifting acoustic dust motes riding the breeze
       ctx.save();
       for (let i = 0; i < this.motes.length; i++) {
         const m = this.motes[i];
