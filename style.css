@@ -43,7 +43,7 @@ body {
   width: min(100%, calc((100dvh - 24px) * 16 / 9));
   aspect-ratio: 16 / 9;
   max-width: 1280px;
-  max-height: 720px;
+  max-height: min(720px, calc(100dvh - 24px));
   border-radius: 10px;
   overflow: hidden;
   border: 1px solid var(--bezel-border);
@@ -61,6 +61,7 @@ body {
   outline: none;
   cursor: crosshair;
   touch-action: none;
+  image-rendering: auto;
 }
 
 #gameCanvas:focus-visible {

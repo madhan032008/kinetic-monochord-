@@ -409,156 +409,171 @@
   }
 
   // ------------------------------------------------------------------------
-  // 5. MAIN GAME CLASS
+  // 5. CORE RENDERING ENGINE, BACKGROUND & GAME LOOP
   // ------------------------------------------------------------------------
-  class KineticMonochordGame {
-    constructor(canvas) {
-      this.canvas = canvas;
-      this.ctx = canvas.getContext("2d");
-      this.dpr = 1;
 
-      this.audio = new AudioEngine();
-      this.string = new MonochordString();
+  /**
+   * GameLoop — dedicated requestAnimationFrame() scheduler with delta-time
+   * clamping, visibility recovery, and smoothed FPS / frame-time telemetry.
+   */
+  class GameLoop {
+    constructor(onUpdate, onRender, options = {}) {
+      this.onUpdate = onUpdate;
+      this.onRender = onRender;
+      this.maxDt = options.maxDt || 0.05;
+      this.minDt = options.minDt || 0.0001;
 
-      this.state = STATE.TITLE;
-      this.time = 0;
-      this.lastFrameTime = 0;
+      this.running = false;
       this.rafId = 0;
+      this.lastTimestamp = 0;
+      this.elapsed = 0;
+      this.frameCount = 0;
+      this.dt = 1 / 60;
+      this.rawDtMs = 16.67;
+      this.fps = 60;
 
-      // Bridge & pointer state
-      this.bridgeRatio = 2 / 3;
-      this.targetBridgeRatio = 2 / 3;
-      this.bridgeDragging = false;
-      this.pointerX = LOGICAL_WIDTH / 2;
-      this.pointerY = LOGICAL_HEIGHT / 2;
-      this.hoveredButtonId = null;
-      this.lastNearestId = null;
-
-      // Keyboard input state
-      this.keys = Object.create(null);
-
-      // Gameplay stats
-      this.score = 0;
-      this.bestScore = this.loadBestScore();
-      this.combo = 0;
-      this.maxCombo = 0;
-      this.wave = 1;
-      this.integrity = 5;
-      this.maxIntegrity = 5;
-      this.hits = 0;
-      this.perfects = 0;
-      this.attempts = 0;
-      this.hitsInWave = 0;
-
-      // Current harmonic challenge
-      this.targetHarmonic = HARMONICS[5]; // 2:3 Perfect 5th
-      this.targetTimer = 0;
-      this.targetDuration = 7.5;
-      this.targetQueue = [];
-      this.chainTotal = 1;
-      this.chainIndex = 0;
-      this.nextTargetDelay = 0;
-      this.screenShake = 0;
-      this.flashAlpha = 0;
-      this.flashColor = PALETTE.teal;
-
-      // Effects
-      this.particles = [];
-      this.ripples = [];
-      this.floaters = [];
-      this.resonators = this.createResonators();
-
-      // Cached procedural soundboard texture
-      this.boardCanvas = this.createSoundboardCache();
-
-      // Interactive UI hit regions (populated each render)
-      this.buttons = [];
-
-      // Bind listeners
-      this.bindEvents();
-      this.resizeCanvas();
-      this.lastFrameTime = performance.now();
-      this.loop(this.lastFrameTime);
+      this._boundTick = (ts) => this._tick(ts);
+      this._boundVisibility = () => {
+        if (!document.hidden && this.running) {
+          this.resetClock();
+        }
+      };
     }
 
-    loadBestScore() {
-      try {
-        const val = parseInt(localStorage.getItem(STORAGE_KEY_BEST), 10);
-        return Number.isFinite(val) && val > 0 ? val : 0;
-      } catch {
-        return 0;
+    start() {
+      if (this.running) return;
+      this.running = true;
+      this.lastTimestamp = performance.now();
+      document.addEventListener("visibilitychange", this._boundVisibility);
+      this.rafId = requestAnimationFrame(this._boundTick);
+    }
+
+    stop() {
+      if (!this.running) return;
+      this.running = false;
+      if (this.rafId) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = 0;
       }
+      document.removeEventListener("visibilitychange", this._boundVisibility);
     }
 
-    saveBestScore(val) {
-      try {
-        localStorage.setItem(STORAGE_KEY_BEST, String(val));
-      } catch {
-        // Ignore storage errors (private mode, etc.)
+    resetClock() {
+      this.lastTimestamp = performance.now();
+    }
+
+    _tick(timestamp) {
+      if (!this.running) return;
+
+      const rawDt = Math.max(0, (timestamp - this.lastTimestamp) / 1000);
+      this.lastTimestamp = timestamp;
+
+      const dt = clamp(rawDt, this.minDt, this.maxDt);
+      this.dt = dt;
+      this.rawDtMs = rawDt * 1000;
+      this.elapsed += dt;
+      this.frameCount++;
+
+      // Exponential moving average for smooth, readable FPS readout
+      if (rawDt > 0.0005 && rawDt < 0.5) {
+        const instantFps = 1 / rawDt;
+        this.fps = lerp(this.fps, instantFps, 0.08);
       }
+
+      this.onUpdate(dt, this.elapsed);
+      this.onRender();
+
+      this.rafId = requestAnimationFrame(this._boundTick);
     }
 
-    createResonators() {
-      // Decorative & reactive chamber tuning orbs orbiting subtly above the soundboard
-      const orbs = [];
-      for (let i = 0; i < 11; i++) {
-        orbs.push({
-          x: STRING_CONFIG.xLeft + 52 + i * ((STRING_CONFIG.length - 104) / 10),
-          baseY: 222 + Math.sin(i * 0.9) * 34,
-          radius: 7 + (i % 3) * 3,
-          pulse: 0,
-          phase: i * 0.72,
-          color: i % 2 === 0 ? PALETTE.brassLight : PALETTE.teal,
+    getStats() {
+      return {
+        fps: Math.round(this.fps),
+        dtMs: this.dt * 1000,
+        elapsed: this.elapsed,
+        frameCount: this.frameCount,
+      };
+    }
+  }
+
+  /**
+   * BackgroundRenderer — caches the high-detail procedural monochord soundboard
+   * onto an offscreen canvas and animates lightweight atmospheric layers each frame.
+   */
+  class BackgroundRenderer {
+    constructor(width, height) {
+      this.width = width;
+      this.height = height;
+      this.cache = this._buildSoundboardCache();
+      this.motes = this._createAmbientMotes(26);
+      this.energy = 0;
+      this.time = 0;
+      this.pointerX = width / 2;
+      this.pointerY = height / 2;
+    }
+
+    _createAmbientMotes(count) {
+      const list = [];
+      for (let i = 0; i < count; i++) {
+        list.push({
+          x: Math.random() * this.width,
+          y: Math.random() * this.height,
+          vx: (Math.random() - 0.5) * 14,
+          vy: -6 - Math.random() * 12,
+          r: 0.9 + Math.random() * 2.1,
+          phase: Math.random() * Math.PI * 2,
+          alpha: 0.08 + Math.random() * 0.2,
+          tint: i % 3 === 0 ? PALETTE.teal : PALETTE.brassLight,
         });
       }
-      return orbs;
+      return list;
     }
 
-    createSoundboardCache() {
+    _buildSoundboardCache() {
       const off = document.createElement("canvas");
-      off.width = LOGICAL_WIDTH;
-      off.height = LOGICAL_HEIGHT;
+      off.width = this.width;
+      off.height = this.height;
       const c = off.getContext("2d");
 
       // Rich radial slate-ebony soundboard backdrop
       const bg = c.createRadialGradient(
-        LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.46, 60,
-        LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5, 860
+        this.width * 0.5, this.height * 0.46, 60,
+        this.width * 0.5, this.height * 0.5, 860
       );
       bg.addColorStop(0, "#20252f");
       bg.addColorStop(0.55, "#151920");
       bg.addColorStop(1, "#0b0d11");
       c.fillStyle = bg;
-      c.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+      c.fillRect(0, 0, this.width, this.height);
 
       // Subtle architectural brushed wood/metal horizontal grain lines
       c.save();
-      for (let y = 0; y < LOGICAL_HEIGHT; y += 3) {
+      for (let y = 0; y < this.height; y += 3) {
         const wave = Math.sin(y * 0.045) * 0.5 + 0.5;
         const alpha = 0.012 + wave * 0.015;
         c.fillStyle = y % 6 === 0 ? `rgba(255,244,218,${alpha})` : `rgba(0,0,0,${alpha * 1.4})`;
-        c.fillRect(0, y, LOGICAL_WIDTH, 1);
+        c.fillRect(0, y, this.width, 1);
       }
       c.restore();
 
       // Engraved acoustic coordinate grid
       c.strokeStyle = PALETTE.gridLine;
       c.lineWidth = 1;
-      for (let x = 64; x < LOGICAL_WIDTH; x += 64) {
+      for (let x = 64; x < this.width; x += 64) {
         c.beginPath();
         c.moveTo(x, 0);
-        c.lineTo(x, LOGICAL_HEIGHT);
+        c.lineTo(x, this.height);
         c.stroke();
       }
-      for (let y = 64; y < LOGICAL_HEIGHT; y += 64) {
+      for (let y = 64; y < this.height; y += 64) {
         c.beginPath();
         c.moveTo(0, y);
-        c.lineTo(LOGICAL_WIDTH, y);
+        c.lineTo(this.width, y);
         c.stroke();
       }
 
       // Recessed acoustic rosette ring centered behind the string
-      const cx = LOGICAL_WIDTH / 2;
+      const cx = this.width / 2;
       const cy = STRING_CONFIG.y;
       c.save();
       c.translate(cx, cy);
@@ -585,7 +600,7 @@
       // Instrument wooden/brass body deck frame
       const deckX = 68;
       const deckY = 306;
-      const deckW = LOGICAL_WIDTH - 136;
+      const deckW = this.width - 136;
       const deckH = 264;
       const deckGrad = c.createLinearGradient(0, deckY, 0, deckY + deckH);
       deckGrad.addColorStop(0, "rgba(42, 34, 25, 0.72)");
@@ -647,45 +662,346 @@
 
       // Subtle vignette along outer edges
       const vig = c.createRadialGradient(
-        LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2, 340,
-        LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2, 760
+        this.width / 2, this.height / 2, 340,
+        this.width / 2, this.height / 2, 760
       );
       vig.addColorStop(0, "rgba(0,0,0,0)");
       vig.addColorStop(1, "rgba(0,0,0,0.48)");
       c.fillStyle = vig;
-      c.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+      c.fillRect(0, 0, this.width, this.height);
 
       return off;
     }
 
-    // ----------------------------------------------------------------------
-    // 6. RESIZE & COORDINATE MAPPING
-    // ----------------------------------------------------------------------
-    resizeCanvas() {
+    update(dt, time, energy, pointerX, pointerY) {
+      this.time = time;
+      this.energy = energy;
+      this.pointerX = lerp(this.pointerX, pointerX, Math.min(1, dt * 6));
+      this.pointerY = lerp(this.pointerY, pointerY, Math.min(1, dt * 6));
+
+      const speedBoost = 1 + energy * 1.4;
+      for (let i = 0; i < this.motes.length; i++) {
+        const m = this.motes[i];
+        m.x += m.vx * dt * speedBoost + Math.sin(time * 0.7 + m.phase) * 4 * dt;
+        m.y += m.vy * dt * speedBoost;
+
+        if (m.y < -12) {
+          m.y = this.height + 12;
+          m.x = Math.random() * this.width;
+        }
+        if (m.x < -12) m.x = this.width + 12;
+        if (m.x > this.width + 12) m.x = -12;
+      }
+    }
+
+    render(ctx) {
+      // 1. Static cached procedural soundboard
+      ctx.drawImage(this.cache, 0, 0);
+
+      // 2. Dynamic rosette resonance glow synced to string energy & time
+      const breathe = 0.5 + 0.5 * Math.sin(this.time * 1.15);
+      const glowRadius = 210 + breathe * 44 + this.energy * 110;
+      const glowAlpha = 0.055 + breathe * 0.025 + this.energy * 0.14;
+      const rosetteGlow = ctx.createRadialGradient(
+        this.width / 2, STRING_CONFIG.y, 24,
+        this.width / 2, STRING_CONFIG.y, glowRadius
+      );
+      rosetteGlow.addColorStop(0, `rgba(244, 211, 140, ${glowAlpha})`);
+      rosetteGlow.addColorStop(0.5, `rgba(59, 232, 208, ${glowAlpha * 0.35})`);
+      rosetteGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = rosetteGlow;
+      ctx.fillRect(0, 0, this.width, this.height);
+
+      // 3. Subtle moving pointer key-light over the chamber
+      const keyLight = ctx.createRadialGradient(
+        this.pointerX, this.pointerY, 12,
+        this.pointerX, this.pointerY, 240
+      );
+      keyLight.addColorStop(0, "rgba(244, 211, 140, 0.045)");
+      keyLight.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = keyLight;
+      ctx.fillRect(0, 0, this.width, this.height);
+
+      // 4. Drifting acoustic dust motes
+      ctx.save();
+      for (let i = 0; i < this.motes.length; i++) {
+        const m = this.motes[i];
+        const flicker = 0.65 + 0.35 * Math.sin(this.time * 1.8 + m.phase);
+        ctx.globalAlpha = m.alpha * flicker * (1 + this.energy * 0.75);
+        ctx.fillStyle = m.tint;
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  /**
+   * CanvasRenderer — manages responsive canvas sizing, DPR-aware backing store
+   * scaling, logical-to-display coordinate conversion, frame clear/transform,
+   * and optional real-time engine telemetry overlay (toggle with F3 or `).
+   */
+  class CanvasRenderer {
+    constructor(canvas, logicalWidth, logicalHeight) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext("2d", { alpha: false });
+      this.logicalWidth = logicalWidth;
+      this.logicalHeight = logicalHeight;
+      this.dpr = 1;
+      this.cssWidth = logicalWidth;
+      this.cssHeight = logicalHeight;
+      this.scaleX = 1;
+      this.scaleY = 1;
+      this.resizeObserver = null;
+      this.dprMediaQuery = null;
+
+      this._boundResize = () => this.resize();
+      this._attachObservers();
+      this.resize();
+    }
+
+    _attachObservers() {
+      window.addEventListener("resize", this._boundResize);
+
+      if (typeof ResizeObserver === "function" && this.canvas.parentElement) {
+        this.resizeObserver = new ResizeObserver(() => this.resize());
+        this.resizeObserver.observe(this.canvas.parentElement);
+      }
+
+      this._watchDprChange();
+    }
+
+    _watchDprChange() {
+      if (typeof window.matchMedia !== "function") return;
+      if (this.dprMediaQuery && this.dprMediaQuery.removeEventListener) {
+        this.dprMediaQuery.removeEventListener("change", this._onDprChange);
+      }
+      const dpr = window.devicePixelRatio || 1;
+      this.dprMediaQuery = window.matchMedia(`(resolution: ${dpr}dppx)`);
+      this._onDprChange = () => {
+        this.resize();
+        this._watchDprChange();
+      };
+      if (this.dprMediaQuery.addEventListener) {
+        this.dprMediaQuery.addEventListener("change", this._onDprChange);
+      }
+    }
+
+    resize() {
+      const rect = this.canvas.getBoundingClientRect();
+      this.cssWidth = Math.max(1, Math.round(rect.width || this.logicalWidth));
+      this.cssHeight = Math.max(1, Math.round(rect.height || this.logicalHeight));
+
+      // Clamp DPR to [1, 2] for sharp rendering without excessive GPU fill cost
       const dpr = clamp(window.devicePixelRatio || 1, 1, 2);
-      this.dpr = dpr;
-      this.canvas.width = Math.round(LOGICAL_WIDTH * dpr);
-      this.canvas.height = Math.round(LOGICAL_HEIGHT * dpr);
-      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const targetW = Math.round(this.logicalWidth * dpr);
+      const targetH = Math.round(this.logicalHeight * dpr);
+
+      if (this.canvas.width !== targetW || this.canvas.height !== targetH || this.dpr !== dpr) {
+        this.dpr = dpr;
+        this.canvas.width = targetW;
+        this.canvas.height = targetH;
+      }
+
+      this.scaleX = this.cssWidth / this.logicalWidth;
+      this.scaleY = this.cssHeight / this.logicalHeight;
+      this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     }
 
     clientToLogical(clientX, clientY) {
       const rect = this.canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) {
-        return { x: LOGICAL_WIDTH / 2, y: LOGICAL_HEIGHT / 2 };
+        return { x: this.logicalWidth / 2, y: this.logicalHeight / 2 };
       }
       return {
-        x: ((clientX - rect.left) / rect.width) * LOGICAL_WIDTH,
-        y: ((clientY - rect.top) / rect.height) * LOGICAL_HEIGHT,
+        x: ((clientX - rect.left) / rect.width) * this.logicalWidth,
+        y: ((clientY - rect.top) / rect.height) * this.logicalHeight,
       };
     }
 
-    // ----------------------------------------------------------------------
-    // 7. INPUT HANDLING
-    // ----------------------------------------------------------------------
-    bindEvents() {
-      window.addEventListener("resize", () => this.resizeCanvas());
+    beginFrame() {
+      const ctx = this.ctx;
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      ctx.clearRect(0, 0, this.logicalWidth, this.logicalHeight);
+      return ctx;
+    }
 
+    renderTelemetry(ctx, loopStats) {
+      const lines = [
+        `FPS ${loopStats.fps}  •  dt ${loopStats.dtMs.toFixed(1)} ms`,
+        `LOGICAL ${this.logicalWidth}×${this.logicalHeight}  •  DPR ${this.dpr.toFixed(2)}`,
+        `VIEW ${this.cssWidth}×${this.cssHeight}  •  SCALE ${this.scaleX.toFixed(2)}×`,
+      ];
+      const boxW = 248;
+      const boxH = 58;
+      const x = 16;
+      const y = 78;
+
+      ctx.save();
+      drawRoundedRect(ctx, x, y, boxW, boxH, 7);
+      ctx.fillStyle = "rgba(9, 12, 17, 0.84)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(59, 232, 208, 0.42)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.font = "11px ui-monospace, Consolas, monospace";
+      for (let i = 0; i < lines.length; i++) {
+        ctx.fillStyle = i === 0 ? PALETTE.teal : PALETTE.ivoryMuted;
+        ctx.fillText(lines[i], x + 10, y + 13 + i * 16);
+      }
+      ctx.restore();
+    }
+
+    getMetrics() {
+      return {
+        logicalWidth: this.logicalWidth,
+        logicalHeight: this.logicalHeight,
+        backingWidth: this.canvas.width,
+        backingHeight: this.canvas.height,
+        cssWidth: this.cssWidth,
+        cssHeight: this.cssHeight,
+        scaleX: this.scaleX,
+        scaleY: this.scaleY,
+        dpr: this.dpr,
+      };
+    }
+
+    destroy() {
+      window.removeEventListener("resize", this._boundResize);
+      if (this.resizeObserver) {
+        this.resizeObserver.disconnect();
+        this.resizeObserver = null;
+      }
+      if (this.dprMediaQuery && this.dprMediaQuery.removeEventListener) {
+        this.dprMediaQuery.removeEventListener("change", this._onDprChange);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // 6. MAIN GAME CLASS
+  // ------------------------------------------------------------------------
+  class KineticMonochordGame {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.renderer = new CanvasRenderer(canvas, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+      this.ctx = this.renderer.ctx;
+      this.background = new BackgroundRenderer(LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+      this.audio = new AudioEngine();
+      this.string = new MonochordString();
+
+      this.state = STATE.TITLE;
+      this.time = 0;
+      this.showTelemetry = false;
+
+      // Bridge & pointer state
+      this.bridgeRatio = 2 / 3;
+      this.targetBridgeRatio = 2 / 3;
+      this.bridgeDragging = false;
+      this.pointerX = LOGICAL_WIDTH / 2;
+      this.pointerY = LOGICAL_HEIGHT / 2;
+      this.hoveredButtonId = null;
+      this.lastNearestId = null;
+
+      // Keyboard input state
+      this.keys = Object.create(null);
+
+      // Gameplay stats
+      this.score = 0;
+      this.bestScore = this.loadBestScore();
+      this.combo = 0;
+      this.maxCombo = 0;
+      this.wave = 1;
+      this.integrity = 5;
+      this.maxIntegrity = 5;
+      this.hits = 0;
+      this.perfects = 0;
+      this.attempts = 0;
+      this.hitsInWave = 0;
+
+      // Current harmonic challenge
+      this.targetHarmonic = HARMONICS[5]; // 2:3 Perfect 5th
+      this.targetTimer = 0;
+      this.targetDuration = 7.5;
+      this.targetQueue = [];
+      this.chainTotal = 1;
+      this.chainIndex = 0;
+      this.nextTargetDelay = 0;
+      this.screenShake = 0;
+      this.flashAlpha = 0;
+      this.flashColor = PALETTE.teal;
+
+      // Effects
+      this.particles = [];
+      this.ripples = [];
+      this.floaters = [];
+      this.resonators = this.createResonators();
+
+      // Interactive UI hit regions (populated each render)
+      this.buttons = [];
+
+      // Dedicated requestAnimationFrame() loop with clamped delta-time
+      this.loop = new GameLoop(
+        (dt, elapsed) => this.update(dt, elapsed),
+        () => this.render(),
+        { maxDt: 0.05 }
+      );
+
+      // Bind listeners & launch engine
+      this.bindEvents();
+      this.loop.start();
+    }
+
+    loadBestScore() {
+      try {
+        const val = parseInt(localStorage.getItem(STORAGE_KEY_BEST), 10);
+        return Number.isFinite(val) && val > 0 ? val : 0;
+      } catch {
+        return 0;
+      }
+    }
+
+    saveBestScore(val) {
+      try {
+        localStorage.setItem(STORAGE_KEY_BEST, String(val));
+      } catch {
+        // Ignore storage errors (private mode, etc.)
+      }
+    }
+
+    createResonators() {
+      // Decorative & reactive chamber tuning orbs orbiting subtly above the soundboard
+      const orbs = [];
+      for (let i = 0; i < 11; i++) {
+        orbs.push({
+          x: STRING_CONFIG.xLeft + 52 + i * ((STRING_CONFIG.length - 104) / 10),
+          baseY: 222 + Math.sin(i * 0.9) * 34,
+          radius: 7 + (i % 3) * 3,
+          pulse: 0,
+          phase: i * 0.72,
+          color: i % 2 === 0 ? PALETTE.brassLight : PALETTE.teal,
+        });
+      }
+      return orbs;
+    }
+
+    // ----------------------------------------------------------------------
+    // 7. INPUT HANDLING & DELEGATED SCALING
+    // ----------------------------------------------------------------------
+    resizeCanvas() {
+      this.renderer.resize();
+    }
+
+    clientToLogical(clientX, clientY) {
+      return this.renderer.clientToLogical(clientX, clientY);
+    }
+
+    bindEvents() {
       this.canvas.addEventListener("pointerdown", (e) => {
         e.preventDefault();
         this.canvas.focus({ preventScroll: true });
@@ -793,6 +1109,12 @@
 
     handleKeyPress(e) {
       const code = e.code;
+
+      if (code === "F3" || code === "Backquote") {
+        e.preventDefault();
+        this.showTelemetry = !this.showTelemetry;
+        return;
+      }
 
       if (code === "KeyM") {
         this.audio.toggleMute();
@@ -1090,27 +1412,16 @@
     }
 
     // ----------------------------------------------------------------------
-    // 10. UPDATE LOOP
+    // 10. DELTA-TIME UPDATE
     // ----------------------------------------------------------------------
-    loop(now) {
-      const rawDt = (now - this.lastFrameTime) / 1000;
-      this.lastFrameTime = now;
-      const dt = clamp(rawDt, 0.001, 0.05);
-
-      this.update(dt);
-      this.render();
-
-      this.rafId = requestAnimationFrame((t) => this.loop(t));
-    }
-
-    update(dt) {
-      this.time += dt;
+    update(dt, elapsed) {
+      this.time = elapsed;
 
       // Ambient string shimmer on title screen
       if (this.state === STATE.TITLE) {
         this.string.ambientShimmer(dt, this.time);
         this.targetBridgeRatio = 0.6667 + Math.sin(this.time * 0.42) * 0.14;
-        this.bridgeRatio = lerp(this.bridgeRatio, this.targetBridgeRatio, dt * 3.2);
+        this.bridgeRatio = lerp(this.bridgeRatio, this.targetBridgeRatio, Math.min(1, dt * 3.2));
       }
 
       // Smooth keyboard bridge control during active play
@@ -1200,6 +1511,15 @@
         }
       }
 
+      // Update dynamic background atmosphere
+      this.background.update(
+        this.state === STATE.PAUSED ? dt * 0.25 : dt,
+        this.time,
+        this.string.energy(),
+        this.pointerX,
+        this.pointerY
+      );
+
       // Update resonators
       for (let i = 0; i < this.resonators.length; i++) {
         const orb = this.resonators[i];
@@ -1208,10 +1528,10 @@
     }
 
     // ----------------------------------------------------------------------
-    // 11. RENDERING PIPELINE
+    // 11. LAYERED RENDERING PIPELINE
     // ----------------------------------------------------------------------
     render() {
-      const ctx = this.ctx;
+      const ctx = this.renderer.beginFrame();
       this.buttons = [];
 
       ctx.save();
@@ -1223,33 +1543,33 @@
         ctx.translate(sx, sy);
       }
 
-      // 1. Cached soundboard background
-      ctx.drawImage(this.boardCanvas, 0, 0);
+      // Layer 1: Cached soundboard + animated acoustic background
+      this.background.render(ctx);
 
-      // 2. Reactive harmonic chamber resonators
+      // Layer 2: Reactive harmonic chamber resonators
       this.drawResonators(ctx);
 
-      // 3. Expanding acoustic ripple rings
+      // Layer 3: Expanding acoustic ripple rings
       this.drawRipples(ctx);
 
-      // 4. Harmonic ruler ticks & target markers
+      // Layer 4: Harmonic ruler ticks & target markers
       this.drawHarmonicRuler(ctx);
 
-      // 5. Active target kinetic indicator ring above the string
+      // Layer 5: Active target kinetic indicator ring above the string
       if (this.state === STATE.PLAYING && this.nextTargetDelay <= 0) {
         this.drawTargetIndicator(ctx);
       }
 
-      // 6. Monochord Nut, Fixed Bridge, String & Movable Bridge
+      // Layer 6: Monochord Nut, Fixed Bridge, String & Movable Bridge
       this.drawStringAndHardware(ctx);
 
-      // 7. Sparks & particles
+      // Layer 7: Sparks & particles
       this.drawParticles(ctx);
 
-      // 8. Floating score/feedback labels
+      // Layer 8: Floating score/feedback labels
       this.drawFloaters(ctx);
 
-      // 9. Screen resonance flash
+      // Layer 9: Screen resonance flash
       if (this.flashAlpha > 0.005) {
         ctx.fillStyle = this.flashColor;
         ctx.globalAlpha = this.flashAlpha;
@@ -1259,8 +1579,12 @@
 
       ctx.restore();
 
-      // 10. Crisp HUD & screen overlays (never shaken)
+      // Layer 10: Crisp HUD & screen overlays (never shaken)
       this.drawHUD(ctx);
+
+      if (this.showTelemetry) {
+        this.renderer.renderTelemetry(ctx, this.loop.getStats());
+      }
 
       if (this.state === STATE.TITLE) {
         this.drawTitleOverlay(ctx);
