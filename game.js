@@ -2700,9 +2700,11 @@
             this.setTargetBridgeRatio(this.targetBridgeRatio + this.background.windDirection * this.background.gustIntensity * 0.008 * dt);
           }
         }
+      // Simple, gentle wind cycle for Level 1 (no harsh stalls during onboarding)
         if (inTutorial) {
           this.background.lullActive = false;
           this.background.lullCountdown = 18;
+          this.background.gustIntensity = Math.min(this.background.gustIntensity, 0.35);
           this.isStalled = false;
         }
         // Stall condition during wind lull & recovery via controlled player movement
@@ -3114,15 +3116,27 @@
         pillY + 12.5
       );
 
-      // Clean onboarding guidance for Stage I
+      // Clean, step-by-step beginner guidance for Level 1 (Objective & Progression)
       if (lvl.tutorial) {
-        ctx.font = "12px 'Segoe UI', system-ui, sans-serif";
-        ctx.fillStyle = PALETTE.teal;
-        ctx.fillText(
-          "Slide the brass bridge to 1:2 (center) • Press SPACE or click the string to pluck",
-          LOGICAL_WIDTH / 2,
-          pillY + 40
-        );
+        const stepMsg = div.isExactMatch
+          ? "STEP 2/2: Exact 1:2 match! Press SPACE or click the string to pluck & complete Level 1"
+          : div.isCloseMatch
+            ? "Almost there! Fine-tune with A/D (hold Shift) until the halo turns gold"
+            : `STEP 1/2: Slide the brass bridge to 1:2 (center) • ${this.targetTimer.toFixed(0)}s remaining`;
+        const hintW = 548;
+        const hintH = 26;
+        const hintX = LOGICAL_WIDTH / 2 - hintW / 2;
+        const hintY = pillY + 30;
+        drawRoundedRect(ctx, hintX, hintY, hintW, hintH, 13);
+        ctx.fillStyle = div.isExactMatch ? "rgba(244, 211, 140, 0.16)" : "rgba(10, 14, 20, 0.84)";
+        ctx.fill();
+        ctx.strokeStyle = div.isExactMatch ? PALETTE.brassLight : "rgba(59, 232, 208, 0.45)";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        ctx.font = "bold 12px 'Segoe UI', system-ui, sans-serif";
+        ctx.fillStyle = div.isExactMatch ? PALETTE.brassLight : PALETTE.teal;
+        ctx.fillText(stepMsg, LOGICAL_WIDTH / 2, hintY + 13.5);
       }
 
       ctx.restore();
