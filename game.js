@@ -400,8 +400,9 @@
         const targetAmp = strength * (44 / Math.pow(m.n, 1.38)) * (0.28 + 0.72 * Math.abs(shape));
         m.amp = Math.max(m.amp * 0.35, targetAmp);
         m.phase = shape >= 0 ? 0 : Math.PI;
-        // Visualized standing-wave angular frequency (slow enough to read crisply)
-        m.omega = dissonant ? 26 + m.n * 19.3 : 22 + m.n * 16.5;
+        // Visualized standing-wave angular frequency scales with pitch ratio (bridge position)
+        const pitchScale = clamp(1 / clamp(this.lastRatio || 0.66, 0.25, 1.0), 1.0, 2.2);
+        m.omega = dissonant ? (24 + m.n * 18.5) : (20 + m.n * 15.0) * (0.72 + 0.36 * pitchScale);
         m.decay = dissonant ? 3.2 + m.n * 0.85 : 1.05 + m.n * 0.42;
       }
       this.glow = Math.min(1.0, this.glow + strength * 0.9);
@@ -422,6 +423,28 @@
       m2.decay = 0.1;
       this.glow = Math.max(0.18, this.glow - dt * 0.4);
       this.glowColor = PALETTE.brassLight;
+    }
+
+    sympatheticHum(dt, proximity, ratio) {
+      // Gently excites the string as the bridge approaches the target ratio
+      this.lastRatio = ratio;
+      const p = clamp(proximity, 0, 1);
+      if (p <= 0.05) return;
+      const targetAmp = p * 9.5;
+      const m1 = this.modes[0];
+      const m2 = this.modes[1];
+      m1.amp = Math.max(m1.amp, lerp(m1.amp, targetAmp, Math.min(1, dt * 8)));
+      m1.omega = 18 * (0.8 + 0.35 / clamp(ratio, 0.3, 1.0));
+      m1.decay = 0.25;
+      m2.amp = Math.max(m2.amp, lerp(m2.amp, targetAmp * 0.42, Math.min(1, dt * 8)));
+      m2.omega = 30 * (0.8 + 0.35 / clamp(ratio, 0.3, 1.0));
+      m2.decay = 0.35;
+      this.glow = Math.max(this.glow, p * 0.58);
+      if (p > 0.72) {
+        this.glowColor = PALETTE.brassLight;
+      } else {
+        this.glowColor = PALETTE.teal;
+      }
     }
 
     update(dt) {
@@ -2240,12 +2263,14 @@
         this.audio.pluck(freq, pluckPos, 1.0, "perfect");
         this.spawnRipple(pluckX, STRING_CONFIG.y, PALETTE.brassLight, 230);
         this.spawnRipple(bx, STRING_CONFIG.y, PALETTE.teal, 175);
+        this.spawnRipple((STRING_CONFIG.xLeft + bx) / 2, STRING_CONFIG.y, PALETTE.brassLight, 280);
         this.spawnParticles(bx, STRING_CONFIG.y, PALETTE.brassLight, 28, 1.35);
         this.spawnParticles(pluckX, STRING_CONFIG.y, PALETTE.teal, 14, 1.0);
+        this.spawnParticles((STRING_CONFIG.xLeft + bx) / 2, STRING_CONFIG.y, PALETTE.brassLight, 16, 1.15);
         this.pulseResonators(bx, 1.0);
-        this.flashAlpha = 0.22;
+        this.flashAlpha = 0.24;
         this.flashColor = PALETTE.brassLight;
-        this.addFloater(bx, STRING_CONFIG.y - 78, `PERFECT  +${gained}`, PALETTE.brassLight, 22);
+        this.addFloater(bx, STRING_CONFIG.y - 78, `HARMONIC LOCK  +${gained}`, PALETTE.brassLight, 22);
         this.advanceAfterHit();
       } else if (centsErr <= goodTol) {
         // GOOD HARMONIC MATCH
@@ -2440,6 +2465,17 @@
         });
       } else if (this.state === STATE.MAIN_MENU || this.state === STATE.LEVEL_SELECT) {
         this.player.update(dt, 0, false, PLATFORMS, null);
+      }
+
+      // Sympathetic string resonance & intensity modulated by bridge position
+      if (this.state === STATE.GAMEPLAY && this.nextTargetDelay <= 0) {
+        const lvl = this.getCurrentLevel();
+        const div = calculateStringDivision(this.bridgeRatio, this.targetHarmonic, lvl.perfectTol, lvl.goodTol);
+        const proximity = clamp(1 - div.absCents / 90, 0, 1);
+        this.string.lastRatio = this.bridgeRatio;
+        this.string.sympatheticHum(dt, proximity, this.bridgeRatio);
+      } else {
+        this.string.lastRatio = this.bridgeRatio;
       }
 
       // Update string physics & momentum-crank flywheel inertia
