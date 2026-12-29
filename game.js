@@ -67,20 +67,34 @@
   };
 
   const STATE = {
-    TITLE: "TITLE",
-    PLAYING: "PLAYING",
+    MAIN_MENU: "MAIN_MENU",
+    LEVEL_SELECT: "LEVEL_SELECT",
+    GAMEPLAY: "GAMEPLAY",
     FREEPLAY: "FREEPLAY",
-    PAUSED: "PAUSED",
-    GAMEOVER: "GAMEOVER",
+    PAUSE: "PAUSE",
+    LEVEL_COMPLETE: "LEVEL_COMPLETE",
+    GAME_OVER: "GAME_OVER",
   };
 
+  // Six progressively challenging acoustic levels for Level Selection
+  const LEVELS = [
+    { id: 1, numeral: "I",   name: "First Pulse",       ratios: ["1:1", "1:2"],                                                             targetHits: 5,  duration: 9.0, perfectTol: 16, goodTol: 36, desc: "Unison & Octave" },
+    { id: 2, numeral: "II",  name: "Pythagorean Fifth", ratios: ["1:1", "1:2", "2:3", "3:4"],                                               targetHits: 6,  duration: 8.0, perfectTol: 14, goodTol: 32, desc: "Adds 2:3 & 3:4" },
+    { id: 3, numeral: "III", name: "Just Thirds",       ratios: ["1:1", "1:2", "2:3", "3:4", "4:5", "5:6"],                                 targetHits: 7,  duration: 7.2, perfectTol: 13, goodTol: 29, desc: "Adds 4:5 & 5:6" },
+    { id: 4, numeral: "IV",  name: "Harmonic Sixths",   ratios: ["1:2", "2:3", "3:4", "4:5", "5:6", "3:5", "8:9"],                          targetHits: 8,  duration: 6.4, perfectTol: 12, goodTol: 26, desc: "Adds 3:5 & 8:9" },
+    { id: 5, numeral: "V",   name: "Overtones",         ratios: ["1:2", "2:3", "3:4", "4:5", "3:5", "1:3", "2:5"],                          targetHits: 9,  duration: 5.6, perfectTol: 11, goodTol: 24, desc: "Adds 1:3 & 2:5" },
+    { id: 6, numeral: "VI",  name: "Grand Monochord",   ratios: ["1:1", "8:9", "5:6", "4:5", "3:4", "2:3", "3:5", "8:15", "1:2", "2:5", "3:8", "1:3", "1:4"], targetHits: 10, duration: 4.9, perfectTol: 10, goodTol: 22, desc: "Full Spectrum" },
+  ];
+
   const STORAGE_KEY_BEST = "kinetic_monochord_best_v1";
+  const STORAGE_KEY_PROGRESS = "kinetic_monochord_progress_v1";
 
   // ------------------------------------------------------------------------
   // 2. UTILITY FUNCTIONS
   // ------------------------------------------------------------------------
   const clamp = (v, min, max) => (v < min ? min : v > max ? max : v);
   const lerp = (a, b, t) => a + (b - a) * t;
+  const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
   function ratioToX(ratio) {
     return STRING_CONFIG.xLeft + ratio * STRING_CONFIG.length;
@@ -882,6 +896,89 @@
     }
   }
 
+  /**
+   * TransitionManager — smooth ease-in-out fade curtain between game states.
+   * Swaps the underlying state at peak opacity to prevent flicker or input bleed.
+   */
+  class TransitionManager {
+    constructor() {
+      this.active = false;
+      this.phase = "idle"; // "idle" | "out" | "in"
+      this.progress = 0;
+      this.durationOut = 0.24;
+      this.durationIn = 0.28;
+      this.color = "#090c12";
+      this.accent = PALETTE.brassLight;
+      this.onSwap = null;
+    }
+
+    start(onSwap, options = {}) {
+      if (this.active) return;
+      this.active = true;
+      this.phase = "out";
+      this.progress = 0;
+      this.durationOut = options.durationOut || 0.22;
+      this.durationIn = options.durationIn || 0.26;
+      this.color = options.color || "#090c12";
+      this.accent = options.accent || PALETTE.brassLight;
+      this.onSwap = onSwap;
+    }
+
+    update(dt) {
+      if (!this.active) return;
+      if (this.phase === "out") {
+        this.progress += dt / this.durationOut;
+        if (this.progress >= 1) {
+          this.progress = 1;
+          if (typeof this.onSwap === "function") {
+            this.onSwap();
+          }
+          this.onSwap = null;
+          this.phase = "in";
+          this.progress = 0;
+        }
+      } else if (this.phase === "in") {
+        this.progress += dt / this.durationIn;
+        if (this.progress >= 1) {
+          this.progress = 0;
+          this.phase = "idle";
+          this.active = false;
+        }
+      }
+    }
+
+    getAlpha() {
+      if (!this.active) return 0;
+      if (this.phase === "out") return easeInOutCubic(clamp(this.progress, 0, 1));
+      if (this.phase === "in") return 1 - easeInOutCubic(clamp(this.progress, 0, 1));
+      return 0;
+    }
+
+    render(ctx, width, height) {
+      if (!this.active) return;
+      const alpha = this.getAlpha();
+      if (alpha <= 0.002) return;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = this.color;
+      ctx.fillRect(0, 0, width, height);
+
+      // Subtle horizontal harmonic sweep line during transition peak
+      const sweepAlpha = Math.sin(alpha * Math.PI) * 0.45;
+      if (sweepAlpha > 0.01) {
+        ctx.globalAlpha = sweepAlpha;
+        ctx.strokeStyle = this.accent;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, STRING_CONFIG.y);
+        ctx.lineTo(width, STRING_CONFIG.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
   // ------------------------------------------------------------------------
   // 6. MAIN GAME CLASS
   // ------------------------------------------------------------------------
@@ -891,11 +988,13 @@
       this.renderer = new CanvasRenderer(canvas, LOGICAL_WIDTH, LOGICAL_HEIGHT);
       this.ctx = this.renderer.ctx;
       this.background = new BackgroundRenderer(LOGICAL_WIDTH, LOGICAL_HEIGHT);
+      this.transition = new TransitionManager();
 
       this.audio = new AudioEngine();
       this.string = new MonochordString();
 
-      this.state = STATE.TITLE;
+      this.state = STATE.MAIN_MENU;
+      this.prevPlayState = STATE.GAMEPLAY;
       this.time = 0;
       this.showTelemetry = false;
 
@@ -911,7 +1010,9 @@
       // Keyboard input state
       this.keys = Object.create(null);
 
-      // Gameplay stats
+      // Level & progression stats
+      this.currentLevelIndex = 0;
+      this.progress = this.loadProgress();
       this.score = 0;
       this.bestScore = this.loadBestScore();
       this.combo = 0;
@@ -922,7 +1023,8 @@
       this.hits = 0;
       this.perfects = 0;
       this.attempts = 0;
-      this.hitsInWave = 0;
+      this.levelHits = 0;
+      this.lastStarsEarned = 0;
 
       // Current harmonic challenge
       this.targetHarmonic = HARMONICS[5]; // 2:3 Perfect 5th
@@ -955,6 +1057,40 @@
       // Bind listeners & launch engine
       this.bindEvents();
       this.loop.start();
+    }
+
+    loadProgress() {
+      const fallback = { unlocked: 1, stars: {} };
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY_PROGRESS);
+        if (!raw) return fallback;
+        const parsed = JSON.parse(raw);
+        return {
+          unlocked: clamp(parseInt(parsed.unlocked, 10) || 1, 1, LEVELS.length),
+          stars: parsed.stars && typeof parsed.stars === "object" ? parsed.stars : {},
+        };
+      } catch {
+        return fallback;
+      }
+    }
+
+    saveProgress() {
+      try {
+        localStorage.setItem(STORAGE_KEY_PROGRESS, JSON.stringify(this.progress));
+      } catch {
+        // Ignore storage errors (private mode, etc.)
+      }
+    }
+
+    getCurrentLevel() {
+      return LEVELS[clamp(this.currentLevelIndex, 0, LEVELS.length - 1)];
+    }
+
+    transitionTo(onSwap, options = {}) {
+      if (this.transition.active) return;
+      this.bridgeDragging = false;
+      this.hoveredButtonId = null;
+      this.transition.start(onSwap, options);
     }
 
     loadBestScore() {
@@ -1041,6 +1177,8 @@
     }
 
     handlePointerDown(x, y) {
+      if (this.transition.active) return;
+
       // Check canvas UI buttons first
       for (let i = 0; i < this.buttons.length; i++) {
         const btn = this.buttons[i];
@@ -1051,7 +1189,7 @@
         }
       }
 
-      if (this.state !== STATE.PLAYING && this.state !== STATE.FREEPLAY) {
+      if (this.state !== STATE.GAMEPLAY && this.state !== STATE.FREEPLAY) {
         return;
       }
 
@@ -1096,18 +1234,18 @@
         }
       }
 
-      if (this.state === STATE.PLAYING || this.state === STATE.FREEPLAY) {
+      if (this.state === STATE.GAMEPLAY || this.state === STATE.FREEPLAY) {
         if (this.bridgeDragging) {
           this.setTargetBridgeRatio(xToRatio(x));
         }
-        // Subtle pointer-follow hint when hovering the ruler track? No, keep dragging crisp & intentional.
       }
 
       this.canvas.style.cursor = this.hoveredButtonId ? "pointer" :
-        (this.state === STATE.PLAYING || this.state === STATE.FREEPLAY) ? (this.bridgeDragging ? "grabbing" : "crosshair") : "default";
+        (this.state === STATE.GAMEPLAY || this.state === STATE.FREEPLAY) ? (this.bridgeDragging ? "grabbing" : "crosshair") : "default";
     }
 
     handleKeyPress(e) {
+      if (this.transition.active) return;
       const code = e.code;
 
       if (code === "F3" || code === "Backquote") {
@@ -1122,36 +1260,53 @@
       }
 
       if (code === "Escape" || code === "KeyP") {
-        if (this.state === STATE.PLAYING || this.state === STATE.FREEPLAY) {
-          this.state = STATE.PAUSED;
+        if (this.state === STATE.GAMEPLAY || this.state === STATE.FREEPLAY) {
           this.audio.uiClick();
-        } else if (this.state === STATE.PAUSED) {
-          this.state = this.prevPlayState || STATE.PLAYING;
+          this.transitionTo(() => {
+            this.state = STATE.PAUSE;
+          }, { durationOut: 0.14, durationIn: 0.18, accent: PALETTE.brassLight });
+        } else if (this.state === STATE.PAUSE) {
           this.audio.uiClick();
+          this.transitionTo(() => {
+            this.state = this.prevPlayState || STATE.GAMEPLAY;
+          }, { durationOut: 0.12, durationIn: 0.16, accent: PALETTE.teal });
+        } else if (this.state === STATE.LEVEL_SELECT && code === "Escape") {
+          this.returnToTitle();
         }
         return;
       }
 
-      if (code === "KeyR" && (this.state === STATE.PLAYING || this.state === STATE.GAMEOVER || this.state === STATE.PAUSED)) {
-        this.startPlayMode();
+      if (code === "KeyR" && (this.state === STATE.GAMEPLAY || this.state === STATE.GAME_OVER || this.state === STATE.PAUSE || this.state === STATE.LEVEL_COMPLETE)) {
+        this.startPlayMode(this.currentLevelIndex);
         return;
       }
 
-      if (this.state === STATE.TITLE) {
+      if (this.state === STATE.MAIN_MENU) {
         if (code === "Space" || code === "Enter") {
-          this.startPlayMode();
+          this.openLevelSelect();
         }
         return;
       }
 
-      if (this.state === STATE.GAMEOVER) {
+      if (this.state === STATE.GAME_OVER) {
         if (code === "Space" || code === "Enter") {
-          this.startPlayMode();
+          this.startPlayMode(this.currentLevelIndex);
         }
         return;
       }
 
-      if (this.state !== STATE.PLAYING && this.state !== STATE.FREEPLAY) {
+      if (this.state === STATE.LEVEL_COMPLETE) {
+        if (code === "Space" || code === "Enter") {
+          if (this.currentLevelIndex < LEVELS.length - 1) {
+            this.startPlayMode(this.currentLevelIndex + 1);
+          } else {
+            this.openLevelSelect();
+          }
+        }
+        return;
+      }
+
+      if (this.state !== STATE.GAMEPLAY && this.state !== STATE.FREEPLAY) {
         return;
       }
 
@@ -1178,61 +1333,101 @@
     // ----------------------------------------------------------------------
     // 8. GAME STATE TRANSITIONS
     // ----------------------------------------------------------------------
-    startPlayMode() {
+    openLevelSelect() {
       this.audio.uiClick();
-      this.prevPlayState = STATE.PLAYING;
-      this.state = STATE.PLAYING;
-      this.score = 0;
-      this.combo = 0;
-      this.maxCombo = 0;
-      this.wave = 1;
-      this.integrity = this.maxIntegrity;
-      this.hits = 0;
-      this.perfects = 0;
-      this.attempts = 0;
-      this.hitsInWave = 0;
-      this.particles.length = 0;
-      this.ripples.length = 0;
-      this.floaters.length = 0;
-      this.targetBridgeRatio = 1.0;
-      this.bridgeRatio = 1.0;
-      this.nextTargetDelay = 0.25;
-      this.targetQueue = [];
-      this.pickNextTarget(true);
+      this.transitionTo(() => {
+        this.state = STATE.LEVEL_SELECT;
+      }, { durationOut: 0.2, durationIn: 0.24, accent: PALETTE.brassLight });
+    }
+
+    startPlayMode(levelIndex = this.currentLevelIndex) {
+      this.audio.uiClick();
+      const idx = clamp(levelIndex, 0, LEVELS.length - 1);
+      this.transitionTo(() => {
+        this.currentLevelIndex = idx;
+        this.prevPlayState = STATE.GAMEPLAY;
+        this.state = STATE.GAMEPLAY;
+        this.wave = idx + 1;
+        this.score = 0;
+        this.combo = 0;
+        this.maxCombo = 0;
+        this.integrity = this.maxIntegrity;
+        this.hits = 0;
+        this.perfects = 0;
+        this.attempts = 0;
+        this.levelHits = 0;
+        this.lastStarsEarned = 0;
+        this.particles.length = 0;
+        this.ripples.length = 0;
+        this.floaters.length = 0;
+        this.targetBridgeRatio = 1.0;
+        this.bridgeRatio = 1.0;
+        this.nextTargetDelay = 0.25;
+        this.targetQueue = [];
+        this.pickNextTarget(true);
+      }, { durationOut: 0.22, durationIn: 0.28, accent: PALETTE.teal });
     }
 
     startFreePlay() {
       this.audio.uiClick();
-      this.prevPlayState = STATE.FREEPLAY;
-      this.state = STATE.FREEPLAY;
-      this.particles.length = 0;
-      this.ripples.length = 0;
-      this.floaters.length = 0;
-      this.targetBridgeRatio = 2 / 3;
-      this.bridgeRatio = 2 / 3;
-      this.string.excite(0.5, 0.35, PALETTE.teal, false);
-      this.audio.pluck(ratioToFreq(2 / 3), 0.35, 0.65, "good");
+      this.transitionTo(() => {
+        this.prevPlayState = STATE.FREEPLAY;
+        this.state = STATE.FREEPLAY;
+        this.particles.length = 0;
+        this.ripples.length = 0;
+        this.floaters.length = 0;
+        this.targetBridgeRatio = 2 / 3;
+        this.bridgeRatio = 2 / 3;
+        this.string.excite(0.5, 0.35, PALETTE.teal, false);
+        this.audio.pluck(ratioToFreq(2 / 3), 0.35, 0.65, "good");
+      }, { durationOut: 0.22, durationIn: 0.26, accent: PALETTE.teal });
     }
 
     returnToTitle() {
       this.audio.uiClick();
-      this.state = STATE.TITLE;
-      this.bridgeDragging = false;
-      this.particles.length = 0;
-      this.ripples.length = 0;
-      this.floaters.length = 0;
+      this.transitionTo(() => {
+        this.state = STATE.MAIN_MENU;
+        this.bridgeDragging = false;
+        this.particles.length = 0;
+        this.ripples.length = 0;
+        this.floaters.length = 0;
+      }, { durationOut: 0.2, durationIn: 0.26, accent: PALETTE.brassLight });
+    }
+
+    completeCurrentLevel() {
+      const level = this.getCurrentLevel();
+      const acc = this.attempts > 0 ? this.hits / this.attempts : 1;
+      const stars = acc >= 0.9 && this.integrity >= 4 ? 3 : acc >= 0.7 && this.integrity >= 2 ? 2 : 1;
+      this.lastStarsEarned = stars;
+
+      const prevStars = this.progress.stars[level.id] || 0;
+      if (stars > prevStars) {
+        this.progress.stars[level.id] = stars;
+      }
+      if (level.id >= this.progress.unlocked && level.id < LEVELS.length) {
+        this.progress.unlocked = level.id + 1;
+      }
+      this.saveProgress();
+
+      this.audio.chime(440, 0.05, 0.14, 1.2);
+      this.audio.chime(554.37, 0.14, 0.14, 1.3);
+      this.audio.chime(659.25, 0.24, 0.16, 1.6);
+
+      this.transitionTo(() => {
+        this.state = STATE.LEVEL_COMPLETE;
+      }, { durationOut: 0.28, durationIn: 0.32, accent: PALETTE.teal });
     }
 
     pickNextTarget(avoidSame = true) {
-      const maxTier = this.wave >= 4 ? 3 : this.wave >= 2 ? 2 : 1;
-      const pool = HARMONICS.filter((h) => h.tier <= maxTier);
-      let choice = pool[Math.floor(Math.random() * pool.length)];
-      if (avoidSame && pool.length > 1 && choice.id === this.targetHarmonic.id) {
-        choice = pool[(pool.indexOf(choice) + 1 + Math.floor(Math.random() * (pool.length - 1))) % pool.length];
+      const level = this.getCurrentLevel();
+      const pool = HARMONICS.filter((h) => level.ratios.includes(h.id));
+      const candidates = pool.length > 0 ? pool : HARMONICS.slice(0, 4);
+      let choice = candidates[Math.floor(Math.random() * candidates.length)];
+      if (avoidSame && candidates.length > 1 && choice.id === this.targetHarmonic.id) {
+        choice = candidates[(candidates.indexOf(choice) + 1 + Math.floor(Math.random() * (candidates.length - 1))) % candidates.length];
       }
       this.targetHarmonic = choice;
-      // Smooth wave pacing: generous early, brisk later
-      this.targetDuration = Math.max(3.6, 8.2 - (this.wave - 1) * 0.62);
+      this.targetDuration = level.duration;
       this.targetTimer = this.targetDuration;
     }
 
@@ -1259,12 +1454,13 @@
         return;
       }
 
-      if (this.state !== STATE.PLAYING || this.nextTargetDelay > 0) return;
+      if (this.state !== STATE.GAMEPLAY || this.nextTargetDelay > 0) return;
 
+      const level = this.getCurrentLevel();
       const targetFreq = ratioToFreq(this.targetHarmonic.ratio);
       const centsErr = Math.abs(centsBetween(freq, targetFreq));
-      const perfectTol = Math.max(9, 15 - (this.wave - 1) * 0.8);
-      const goodTol = Math.max(22, 34 - (this.wave - 1) * 1.6);
+      const perfectTol = level.perfectTol;
+      const goodTol = level.goodTol;
 
       this.attempts++;
 
@@ -1273,7 +1469,7 @@
         this.hits++;
         this.perfects++;
         this.combo++;
-        this.hitsInWave++;
+        this.levelHits++;
         if (this.combo > this.maxCombo) this.maxCombo = this.combo;
         const mult = Math.min(8, 1 + Math.floor(this.combo / 3));
         const timeBonus = Math.round((this.targetTimer / this.targetDuration) * 120);
@@ -1299,7 +1495,7 @@
         // GOOD HARMONIC MATCH
         this.hits++;
         this.combo++;
-        this.hitsInWave++;
+        this.levelHits++;
         if (this.combo > this.maxCombo) this.maxCombo = this.combo;
         const mult = Math.min(8, 1 + Math.floor(this.combo / 3));
         const timeBonus = Math.round((this.targetTimer / this.targetDuration) * 70);
@@ -1326,15 +1522,10 @@
     }
 
     advanceAfterHit() {
-      // Level up every 5 successful resonances
-      if (this.hitsInWave >= 5) {
-        this.wave++;
-        this.hitsInWave = 0;
-        if (this.integrity < this.maxIntegrity) {
-          this.integrity++;
-        }
-        this.addFloater(LOGICAL_WIDTH / 2, 168, `WAVE ${this.wave}  •  HARMONICS EXPANDED`, PALETTE.brassLight, 20);
-        this.spawnRipple(LOGICAL_WIDTH / 2, STRING_CONFIG.y, PALETTE.brassLight, 340);
+      const level = this.getCurrentLevel();
+      if (this.levelHits >= level.targetHits) {
+        this.completeCurrentLevel();
+        return;
       }
       this.nextTargetDelay = 0.48;
     }
@@ -1353,8 +1544,10 @@
       this.addFloater(ratioToX(this.bridgeRatio), STRING_CONFIG.y - 74, label, PALETTE.crimson, 19);
 
       if (this.integrity <= 0) {
-        this.state = STATE.GAMEOVER;
         this.bridgeDragging = false;
+        this.transitionTo(() => {
+          this.state = STATE.GAME_OVER;
+        }, { durationOut: 0.28, durationIn: 0.32, accent: PALETTE.crimson });
       } else {
         this.nextTargetDelay = 0.65;
       }
@@ -1416,16 +1609,17 @@
     // ----------------------------------------------------------------------
     update(dt, elapsed) {
       this.time = elapsed;
+      this.transition.update(dt);
 
-      // Ambient string shimmer on title screen
-      if (this.state === STATE.TITLE) {
+      // Ambient string shimmer on menu & level select screens
+      if (this.state === STATE.MAIN_MENU || this.state === STATE.LEVEL_SELECT) {
         this.string.ambientShimmer(dt, this.time);
         this.targetBridgeRatio = 0.6667 + Math.sin(this.time * 0.42) * 0.14;
         this.bridgeRatio = lerp(this.bridgeRatio, this.targetBridgeRatio, Math.min(1, dt * 3.2));
       }
 
       // Smooth keyboard bridge control during active play
-      if (this.state === STATE.PLAYING || this.state === STATE.FREEPLAY) {
+      if (this.state === STATE.GAMEPLAY || this.state === STATE.FREEPLAY) {
         const fine = this.keys.ShiftLeft || this.keys.ShiftRight;
         const speed = fine ? 0.14 : 0.46;
         if (this.keys.ArrowLeft || this.keys.KeyA) {
@@ -1450,7 +1644,7 @@
       }
 
       // Wave target timer
-      if (this.state === STATE.PLAYING) {
+      if (this.state === STATE.GAMEPLAY && !this.transition.active) {
         if (this.nextTargetDelay > 0) {
           this.nextTargetDelay -= dt;
           if (this.nextTargetDelay <= 0) {
@@ -1468,7 +1662,7 @@
       }
 
       // Update string physics
-      if (this.state !== STATE.PAUSED) {
+      if (this.state !== STATE.PAUSE) {
         this.string.update(dt);
       }
 
@@ -1513,7 +1707,7 @@
 
       // Update dynamic background atmosphere
       this.background.update(
-        this.state === STATE.PAUSED ? dt * 0.25 : dt,
+        this.state === STATE.PAUSE ? dt * 0.25 : dt,
         this.time,
         this.string.energy(),
         this.pointerX,
@@ -1556,7 +1750,7 @@
       this.drawHarmonicRuler(ctx);
 
       // Layer 5: Active target kinetic indicator ring above the string
-      if (this.state === STATE.PLAYING && this.nextTargetDelay <= 0) {
+      if (this.state === STATE.GAMEPLAY && this.nextTargetDelay <= 0) {
         this.drawTargetIndicator(ctx);
       }
 
@@ -1579,20 +1773,27 @@
 
       ctx.restore();
 
-      // Layer 10: Crisp HUD & screen overlays (never shaken)
+      // Layer 10: Crisp HUD & state overlays (never shaken)
       this.drawHUD(ctx);
+
+      if (this.state === STATE.MAIN_MENU) {
+        this.drawTitleOverlay(ctx);
+      } else if (this.state === STATE.LEVEL_SELECT) {
+        this.drawLevelSelectOverlay(ctx);
+      } else if (this.state === STATE.PAUSE) {
+        this.drawPauseOverlay(ctx);
+      } else if (this.state === STATE.LEVEL_COMPLETE) {
+        this.drawLevelCompleteOverlay(ctx);
+      } else if (this.state === STATE.GAME_OVER) {
+        this.drawGameOverOverlay(ctx);
+      }
 
       if (this.showTelemetry) {
         this.renderer.renderTelemetry(ctx, this.loop.getStats());
       }
 
-      if (this.state === STATE.TITLE) {
-        this.drawTitleOverlay(ctx);
-      } else if (this.state === STATE.PAUSED) {
-        this.drawPauseOverlay(ctx);
-      } else if (this.state === STATE.GAMEOVER) {
-        this.drawGameOverOverlay(ctx);
-      }
+      // Layer 11: Smooth state transition curtain
+      this.transition.render(ctx, LOGICAL_WIDTH, LOGICAL_HEIGHT);
     }
 
     drawResonators(ctx) {
@@ -1650,8 +1851,9 @@
     drawHarmonicRuler(ctx) {
       const trackY = 478;
       const trackCenterY = trackY + 28;
+      const level = this.getCurrentLevel();
       const maxVisibleTier = this.state === STATE.FREEPLAY ? 3 :
-        this.state === STATE.PLAYING ? (this.wave >= 4 ? 3 : this.wave >= 2 ? 2 : 1) : 2;
+        this.state === STATE.GAMEPLAY ? 3 : 2;
 
       ctx.save();
       ctx.textAlign = "center";
@@ -1661,8 +1863,8 @@
         const h = HARMONICS[i];
         if (h.ratio < STRING_CONFIG.minRatio || h.ratio > STRING_CONFIG.maxRatio) continue;
         const x = ratioToX(h.ratio);
-        const isTarget = this.state === STATE.PLAYING && this.nextTargetDelay <= 0 && this.targetHarmonic.id === h.id;
-        const isMinor = h.tier > maxVisibleTier;
+        const isTarget = this.state === STATE.GAMEPLAY && this.nextTargetDelay <= 0 && this.targetHarmonic.id === h.id;
+        const isMinor = this.state === STATE.GAMEPLAY ? !level.ratios.includes(h.id) : h.tier > maxVisibleTier;
 
         // Vertical guide line subtly across soundboard
         ctx.beginPath();
@@ -1694,10 +1896,10 @@
       }
 
       // Highlighted target zone band on the ruler matching exact musical cents tolerance
-      if (this.state === STATE.PLAYING && this.nextTargetDelay <= 0) {
+      if (this.state === STATE.GAMEPLAY && this.nextTargetDelay <= 0) {
         const targetRatio = this.targetHarmonic.ratio;
-        const goodTol = Math.max(22, 34 - (this.wave - 1) * 1.6);
-        const perfectTol = Math.max(9, 15 - (this.wave - 1) * 0.8);
+        const goodTol = level.goodTol;
+        const perfectTol = level.perfectTol;
 
         const gLeft = ratioToX(clamp(targetRatio * Math.pow(2, -goodTol / 1200), STRING_CONFIG.minRatio, STRING_CONFIG.maxRatio));
         const gRight = ratioToX(clamp(targetRatio * Math.pow(2, goodTol / 1200), STRING_CONFIG.minRatio, STRING_CONFIG.maxRatio));
@@ -1894,9 +2096,9 @@
       ctx.stroke();
 
       // 7. Movable Brass Bridge (fret slider)
-      const bridgeAligned = this.state === STATE.PLAYING && this.nextTargetDelay <= 0 &&
+      const bridgeAligned = this.state === STATE.GAMEPLAY && this.nextTargetDelay <= 0 &&
         Math.abs(centsBetween(ratioToFreq(this.bridgeRatio), ratioToFreq(this.targetHarmonic.ratio))) <=
-        Math.max(9, 15 - (this.wave - 1) * 0.8);
+        this.getCurrentLevel().perfectTol;
 
       const bridgeColor = bridgeAligned ? PALETTE.teal : PALETTE.brassLight;
       const bGrad = ctx.createLinearGradient(bx - 12, y - 34, bx + 12, y + 64);
@@ -2052,9 +2254,10 @@
       ctx.fillStyle = PALETTE.ivoryDim;
       ctx.fillText("PHASE 1  •  1280×720  •  A3 = 220 Hz", 28, 49);
 
-      if (this.state === STATE.PLAYING || this.state === STATE.PAUSED || this.state === STATE.FREEPLAY) {
+      if (this.state === STATE.GAMEPLAY || this.state === STATE.PAUSE || this.state === STATE.FREEPLAY) {
         const nearest = findNearestHarmonic(this.bridgeRatio);
         const freq = ratioToFreq(this.bridgeRatio);
+        const level = this.getCurrentLevel();
 
         // Center live tuner strip
         ctx.textAlign = "center";
@@ -2070,12 +2273,12 @@
           );
         } else {
           // Playing stats centered
-          this.drawHudStat(ctx, 430, "SCORE", this.score.toLocaleString(), PALETTE.brassLight);
-          this.drawHudStat(ctx, 560, "WAVE", String(this.wave), PALETTE.ivory);
+          this.drawHudStat(ctx, 415, "SCORE", this.score.toLocaleString(), PALETTE.brassLight);
+          this.drawHudStat(ctx, 545, `LEVEL ${level.numeral}`, `${this.levelHits}/${level.targetHits}`, PALETTE.teal);
           const mult = Math.min(8, 1 + Math.floor(this.combo / 3));
-          this.drawHudStat(ctx, 675, "COMBO", this.combo > 0 ? `${this.combo}  (×${mult})` : "—", this.combo >= 3 ? PALETTE.teal : PALETTE.ivory);
+          this.drawHudStat(ctx, 680, "COMBO", this.combo > 0 ? `${this.combo}  (×${mult})` : "—", this.combo >= 3 ? PALETTE.teal : PALETTE.ivory);
           const acc = this.attempts > 0 ? Math.round((this.hits / this.attempts) * 100) : 100;
-          this.drawHudStat(ctx, 810, "ACCURACY", `${acc}%`, PALETTE.ivory);
+          this.drawHudStat(ctx, 815, "ACCURACY", `${acc}%`, PALETTE.ivory);
 
           // Integrity pips (right-center)
           const pipStartX = 918;
@@ -2112,7 +2315,7 @@
         onClick: () => this.audio.toggleMute(),
       });
 
-      if (this.state === STATE.PLAYING || this.state === STATE.FREEPLAY) {
+      if (this.state === STATE.GAMEPLAY || this.state === STATE.FREEPLAY) {
         this.drawCanvasButton(ctx, {
           id: "pause",
           x: LOGICAL_WIDTH - 86,
@@ -2122,7 +2325,9 @@
           label: "PAUSE",
           variant: "ghost",
           onClick: () => {
-            this.state = STATE.PAUSED;
+            this.transitionTo(() => {
+              this.state = STATE.PAUSE;
+            }, { durationOut: 0.14, durationIn: 0.18, accent: PALETTE.brassLight });
           },
         });
       }
@@ -2236,25 +2441,37 @@
 
       this.drawCanvasButton(ctx, {
         id: "play",
-        x: LOGICAL_WIDTH / 2 - 196,
+        x: LOGICAL_WIDTH / 2 - 246,
         y: py + 142,
-        w: 184,
+        w: 156,
         h: 44,
         label: "PLAY",
         variant: "primary",
-        font: "bold 15px ui-monospace, Consolas, monospace",
-        onClick: () => this.startPlayMode(),
+        font: "bold 14px ui-monospace, Consolas, monospace",
+        onClick: () => this.startPlayMode(0),
+      });
+
+      this.drawCanvasButton(ctx, {
+        id: "levels",
+        x: LOGICAL_WIDTH / 2 - 78,
+        y: py + 142,
+        w: 156,
+        h: 44,
+        label: "LEVELS",
+        variant: "secondary",
+        font: "bold 14px ui-monospace, Consolas, monospace",
+        onClick: () => this.openLevelSelect(),
       });
 
       this.drawCanvasButton(ctx, {
         id: "freeplay",
-        x: LOGICAL_WIDTH / 2 + 12,
+        x: LOGICAL_WIDTH / 2 + 90,
         y: py + 142,
-        w: 184,
+        w: 156,
         h: 44,
         label: "FREE PLAY",
-        variant: "secondary",
-        font: "bold 14px ui-monospace, Consolas, monospace",
+        variant: "ghost",
+        font: "bold 13px ui-monospace, Consolas, monospace",
         onClick: () => this.startFreePlay(),
       });
 
@@ -2267,13 +2484,218 @@
       ctx.restore();
     }
 
+    drawLevelSelectOverlay(ctx) {
+      ctx.save();
+      ctx.fillStyle = "rgba(8, 11, 16, 0.72)";
+      ctx.fillRect(0, 68, LOGICAL_WIDTH, LOGICAL_HEIGHT - 112);
+
+      const pw = 860;
+      const ph = 468;
+      const px = (LOGICAL_WIDTH - pw) / 2;
+      const py = 112;
+      drawRoundedRect(ctx, px, py, pw, ph, 14);
+      ctx.fillStyle = "rgba(13, 17, 24, 0.94)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(217, 167, 90, 0.42)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "11px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = PALETTE.teal;
+      ctx.fillText("SELECT ACOUSTIC STAGE", LOGICAL_WIDTH / 2, py + 32);
+
+      ctx.font = "bold 30px Georgia, 'Palatino Linotype', serif";
+      ctx.fillStyle = PALETTE.brassLight;
+      ctx.fillText("LEVEL SELECTION", LOGICAL_WIDTH / 2, py + 66);
+
+      // 3 x 2 grid of level cards
+      const cardW = 246;
+      const cardH = 128;
+      const gapX = 24;
+      const gapY = 22;
+      const startX = px + (pw - (cardW * 3 + gapX * 2)) / 2;
+      const startY = py + 104;
+
+      for (let i = 0; i < LEVELS.length; i++) {
+        const lvl = LEVELS[i];
+        const col = i % 3;
+        const row = Math.floor(i / 3);
+        const cx = startX + col * (cardW + gapX);
+        const cy = startY + row * (cardH + gapY);
+        const unlocked = lvl.id <= this.progress.unlocked;
+        const stars = this.progress.stars[lvl.id] || 0;
+        const btnId = `level_${lvl.id}`;
+        const hovered = unlocked && this.hoveredButtonId === btnId;
+
+        if (unlocked) {
+          this.buttons.push({
+            id: btnId,
+            x: cx,
+            y: cy,
+            w: cardW,
+            h: cardH,
+            onClick: () => this.startPlayMode(i),
+          });
+        }
+
+        drawRoundedRect(ctx, cx, cy, cardW, cardH, 10);
+        ctx.fillStyle = unlocked
+          ? (hovered ? "rgba(59, 232, 208, 0.14)" : "rgba(24, 30, 40, 0.92)")
+          : "rgba(15, 18, 24, 0.65)";
+        ctx.fill();
+        ctx.strokeStyle = unlocked
+          ? (hovered ? PALETTE.teal : "rgba(217, 167, 90, 0.4)")
+          : "rgba(255, 255, 255, 0.08)";
+        ctx.lineWidth = hovered ? 1.8 : 1.2;
+        ctx.stroke();
+
+        ctx.textAlign = "left";
+        ctx.font = "bold 12px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = unlocked ? PALETTE.teal : PALETTE.ivoryDim;
+        ctx.fillText(`STAGE ${lvl.numeral}`, cx + 16, cy + 24);
+
+        // Star rating top-right
+        ctx.textAlign = "right";
+        ctx.font = "14px ui-monospace, Consolas, monospace";
+        if (unlocked) {
+          const starStr = "★".repeat(stars) + "☆".repeat(3 - stars);
+          ctx.fillStyle = stars > 0 ? PALETTE.brassLight : PALETTE.ivoryDim;
+          ctx.fillText(starStr, cx + cardW - 16, cy + 24);
+        } else {
+          ctx.fillStyle = PALETTE.ivoryDim;
+          ctx.font = "11px ui-monospace, Consolas, monospace";
+          ctx.fillText("LOCKED", cx + cardW - 16, cy + 24);
+        }
+
+        ctx.textAlign = "left";
+        ctx.font = "bold 18px Georgia, 'Palatino Linotype', serif";
+        ctx.fillStyle = unlocked ? PALETTE.ivory : PALETTE.ivoryDim;
+        ctx.fillText(lvl.name, cx + 16, cy + 58);
+
+        ctx.font = "12px 'Segoe UI', system-ui, sans-serif";
+        ctx.fillStyle = unlocked ? PALETTE.ivoryMuted : "rgba(168,162,150,0.45)";
+        ctx.fillText(lvl.desc, cx + 16, cy + 84);
+
+        ctx.font = "11px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = unlocked ? PALETTE.brassMid : PALETTE.ivoryDim;
+        ctx.fillText(`TARGET: ${lvl.targetHits}  •  ${lvl.duration.toFixed(1)}s`, cx + 16, cy + 108);
+      }
+
+      this.drawCanvasButton(ctx, {
+        id: "backToMenu",
+        x: LOGICAL_WIDTH / 2 - 90,
+        y: py + ph - 58,
+        w: 180,
+        h: 38,
+        label: "MAIN MENU",
+        variant: "ghost",
+        onClick: () => this.returnToTitle(),
+      });
+
+      ctx.restore();
+    }
+
+    drawLevelCompleteOverlay(ctx) {
+      ctx.save();
+      ctx.fillStyle = "rgba(8, 11, 16, 0.7)";
+      ctx.fillRect(0, 68, LOGICAL_WIDTH, LOGICAL_HEIGHT - 112);
+
+      const level = this.getCurrentLevel();
+      const pw = 520;
+      const ph = 336;
+      const px = (LOGICAL_WIDTH - pw) / 2;
+      const py = (LOGICAL_HEIGHT - ph) / 2;
+      drawRoundedRect(ctx, px, py, pw, ph, 14);
+      ctx.fillStyle = "rgba(14, 19, 27, 0.96)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(59, 232, 208, 0.55)";
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "11px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = PALETTE.teal;
+      ctx.fillText(`STAGE ${level.numeral}  •  ${level.name.toUpperCase()}`, LOGICAL_WIDTH / 2, py + 32);
+
+      ctx.font = "bold 32px Georgia, 'Palatino Linotype', serif";
+      ctx.fillStyle = PALETTE.brassLight;
+      ctx.fillText("LEVEL COMPLETED", LOGICAL_WIDTH / 2, py + 68);
+
+      // Earned star display
+      const starStr = "★".repeat(this.lastStarsEarned) + "☆".repeat(3 - this.lastStarsEarned);
+      ctx.font = "34px Georgia, serif";
+      ctx.fillStyle = PALETTE.brassLight;
+      ctx.fillText(starStr, LOGICAL_WIDTH / 2, py + 112);
+
+      const acc = this.attempts > 0 ? Math.round((this.hits / this.attempts) * 100) : 100;
+      const stats = [
+        ["SCORE", this.score.toLocaleString(), PALETTE.brassLight],
+        ["ACCURACY", `${acc}%`, PALETTE.teal],
+        ["PERFECTS", String(this.perfects), PALETTE.ivory],
+        ["MAX COMBO", String(this.maxCombo), PALETTE.ivory],
+      ];
+
+      for (let i = 0; i < stats.length; i++) {
+        const sx = px + 84 + i * 117;
+        const sy = py + 178;
+        ctx.font = "10px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = PALETTE.ivoryDim;
+        ctx.fillText(stats[i][0], sx, sy - 10);
+        ctx.font = "bold 20px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = stats[i][2];
+        ctx.fillText(stats[i][1], sx, sy + 12);
+      }
+
+      const hasNext = this.currentLevelIndex < LEVELS.length - 1;
+      this.drawCanvasButton(ctx, {
+        id: "nextLevel",
+        x: px + 40,
+        y: py + 242,
+        w: 210,
+        h: 44,
+        label: hasNext ? "NEXT LEVEL" : "LEVEL SELECT",
+        variant: "primary",
+        font: "bold 14px ui-monospace, Consolas, monospace",
+        onClick: () => (hasNext ? this.startPlayMode(this.currentLevelIndex + 1) : this.openLevelSelect()),
+      });
+
+      this.drawCanvasButton(ctx, {
+        id: "replayLevel",
+        x: px + 270,
+        y: py + 242,
+        w: 210,
+        h: 44,
+        label: "REPLAY STAGE",
+        variant: "secondary",
+        font: "bold 14px ui-monospace, Consolas, monospace",
+        onClick: () => this.startPlayMode(this.currentLevelIndex),
+      });
+
+      this.drawCanvasButton(ctx, {
+        id: "lcLevels",
+        x: LOGICAL_WIDTH / 2 - 92,
+        y: py + 294,
+        w: 184,
+        h: 30,
+        label: "ALL LEVELS",
+        variant: "ghost",
+        font: "bold 11px ui-monospace, Consolas, monospace",
+        onClick: () => this.openLevelSelect(),
+      });
+
+      ctx.restore();
+    }
+
     drawPauseOverlay(ctx) {
       ctx.save();
       ctx.fillStyle = "rgba(8, 11, 16, 0.62)";
       ctx.fillRect(0, 68, LOGICAL_WIDTH, LOGICAL_HEIGHT - 112);
 
       const pw = 380;
-      const ph = 248;
+      const ph = 296;
       const px = (LOGICAL_WIDTH - pw) / 2;
       const py = (LOGICAL_HEIGHT - ph) / 2;
       drawRoundedRect(ctx, px, py, pw, ph, 14);
@@ -2298,7 +2720,9 @@
         label: "RESUME",
         variant: "primary",
         onClick: () => {
-          this.state = this.prevPlayState || STATE.PLAYING;
+          this.transitionTo(() => {
+            this.state = this.prevPlayState || STATE.GAMEPLAY;
+          }, { durationOut: 0.12, durationIn: 0.16, accent: PALETTE.teal });
         },
       });
 
@@ -2308,15 +2732,26 @@
         y: py + 140,
         w: pw - 100,
         h: 40,
-        label: "RESTART",
+        label: "RESTART STAGE",
         variant: "secondary",
-        onClick: () => this.startPlayMode(),
+        onClick: () => this.startPlayMode(this.currentLevelIndex),
+      });
+
+      this.drawCanvasButton(ctx, {
+        id: "pauseLevels",
+        x: px + 50,
+        y: py + 190,
+        w: pw - 100,
+        h: 38,
+        label: "LEVEL SELECT",
+        variant: "ghost",
+        onClick: () => this.openLevelSelect(),
       });
 
       this.drawCanvasButton(ctx, {
         id: "menu",
         x: px + 50,
-        y: py + 190,
+        y: py + 238,
         w: pw - 100,
         h: 38,
         label: "MAIN MENU",
@@ -2378,25 +2813,37 @@
 
       this.drawCanvasButton(ctx, {
         id: "playAgain",
-        x: px + 44,
+        x: px + 36,
         y: py + 242,
-        w: 196,
+        w: 136,
         h: 44,
-        label: "PLAY AGAIN",
+        label: "RETRY",
         variant: "primary",
-        font: "bold 14px ui-monospace, Consolas, monospace",
-        onClick: () => this.startPlayMode(),
+        font: "bold 13px ui-monospace, Consolas, monospace",
+        onClick: () => this.startPlayMode(this.currentLevelIndex),
+      });
+
+      this.drawCanvasButton(ctx, {
+        id: "goLevels",
+        x: px + 182,
+        y: py + 242,
+        w: 136,
+        h: 44,
+        label: "LEVELS",
+        variant: "secondary",
+        font: "bold 13px ui-monospace, Consolas, monospace",
+        onClick: () => this.openLevelSelect(),
       });
 
       this.drawCanvasButton(ctx, {
         id: "goTitle",
-        x: px + 260,
+        x: px + 328,
         y: py + 242,
-        w: 196,
+        w: 136,
         h: 44,
         label: "MAIN MENU",
         variant: "ghost",
-        font: "bold 14px ui-monospace, Consolas, monospace",
+        font: "bold 13px ui-monospace, Consolas, monospace",
         onClick: () => this.returnToTitle(),
       });
 
