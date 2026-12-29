@@ -80,10 +80,10 @@
   const LEVELS = [
     { id: 1, numeral: "I",   name: "First Pulse",       ratios: ["1:2"],                                                                      targetHits: 1,  duration: 24.0, perfectTol: 18, goodTol: 42, desc: "Learn Bridge Alignment (1:2)", tutorial: true },
     { id: 2, numeral: "II",  name: "Split Lanes",       ratios: ["2:3", "3:4", "1:2"],                                                      targetHits: 3,  duration: 16.0, perfectTol: 15, goodTol: 34, desc: "Two bridges • Two exact ratios", dualLane: true },
-    { id: 3, numeral: "III", name: "Just Thirds",       ratios: ["1:1", "1:2", "2:3", "3:4", "4:5", "5:6"],                                 targetHits: 7,  duration: 7.2, perfectTol: 13, goodTol: 29, desc: "Adds 4:5 & 5:6" },
-    { id: 4, numeral: "IV",  name: "Harmonic Sixths",   ratios: ["1:2", "2:3", "3:4", "4:5", "5:6", "3:5", "8:9"],                          targetHits: 8,  duration: 6.4, perfectTol: 12, goodTol: 26, desc: "Adds 3:5 & 8:9" },
-    { id: 5, numeral: "V",   name: "Overtones",         ratios: ["1:2", "2:3", "3:4", "4:5", "3:5", "1:3", "2:5"],                          targetHits: 9,  duration: 5.6, perfectTol: 11, goodTol: 24, desc: "Adds 1:3 & 2:5" },
-    { id: 6, numeral: "VI",  name: "Grand Monochord",   ratios: ["1:1", "8:9", "5:6", "4:5", "3:4", "2:3", "3:5", "8:15", "1:2", "2:5", "3:8", "1:3", "1:4"], targetHits: 10, duration: 4.9, perfectTol: 10, goodTol: 22, desc: "Full Spectrum" },
+    { id: 3, numeral: "III", name: "Mirror Coupling",   ratios: ["1:1", "1:2", "2:3", "3:4", "4:5", "5:6"],                                 targetHits: 6,  duration: 7.5, perfectTol: 13, goodTol: 29, desc: "Switches & 45° Mirrors", requireMirrors: 1 },
+    { id: 4, numeral: "IV",  name: "Harmonic Sixths",   ratios: ["1:2", "2:3", "3:4", "4:5", "5:6", "3:5", "8:9"],                          targetHits: 7,  duration: 6.4, perfectTol: 12, goodTol: 25, desc: "Tighter wind • 2 Mirrors", requireMirrors: 2 },
+    { id: 5, numeral: "V",   name: "Overtones",         ratios: ["1:2", "2:3", "3:4", "4:5", "3:5", "1:3", "2:5"],                          targetHits: 8,  duration: 5.5, perfectTol: 11, goodTol: 23, desc: "Gusts & 3 Mirrors", requireMirrors: 3 },
+    { id: 6, numeral: "VI",  name: "Grand Monochord",   ratios: ["1:1", "8:9", "5:6", "4:5", "3:4", "2:3", "3:5", "8:15", "1:2", "2:5", "3:8", "1:3", "1:4"], targetHits: 10, duration: 4.8, perfectTol: 9,  goodTol: 20, desc: "Full Coupled Spectrum", requireMirrors: 3 },
   ];
 
   const STORAGE_KEY_BEST = "kinetic_monochord_best_v1";
@@ -2709,12 +2709,19 @@
         this.crankVelocity = lerp(this.crankVelocity, idleSpeed, Math.min(1, dt * 0.95));
 
         // Keep Stage I calm: no wind lulls or stall interruptions during onboarding
-        const inTutorial = this.state === STATE.GAMEPLAY && this.getCurrentLevel().tutorial;
+        const curLvl = this.getCurrentLevel();
+        const inTutorial = this.state === STATE.GAMEPLAY && curLvl.tutorial;
         if (!inTutorial && this.background.gustIntensity > 0.35) {
           this.crankVelocity = Math.min(14.0, this.crankVelocity + this.background.gustIntensity * 1.4 * dt);
           if (this.state === STATE.GAMEPLAY && !this.bridgeDragging && this.nextTargetDelay <= 0) {
-            this.setTargetBridgeRatio(this.targetBridgeRatio + this.background.windDirection * this.background.gustIntensity * 0.008 * dt);
+            // Higher levels experience slightly stronger gust drift on idle bridges
+            const driftScale = 0.008 + curLvl.id * 0.0022;
+            this.setTargetBridgeRatio(this.targetBridgeRatio + this.background.windDirection * this.background.gustIntensity * driftScale * dt);
           }
+        }
+        // Tighten wind lull countdown on higher stages while keeping readable warnings
+        if (!inTutorial && !this.background.lullActive && curLvl.id >= 3) {
+          this.background.lullCountdown = Math.min(this.background.lullCountdown, Math.max(8.0, 17.0 - curLvl.id * 1.6));
         }
       // Simple, gentle wind cycle for Level 1 (no harsh stalls during onboarding)
         if (inTutorial) {
@@ -3133,7 +3140,28 @@
       );
 
       // Clean, step-by-step beginner guidance for Level 1 (Objective & Progression)
-      if (lvl.dualLane) {
+      if (lvl.requireMirrors) {
+        const activeMirrors = this.mirrors.filter((m) => m.switchOn).length;
+        const ok = activeMirrors >= lvl.requireMirrors;
+        const hintW = 540;
+        const hintH = 24;
+        const hintX = LOGICAL_WIDTH / 2 - hintW / 2;
+        const hintY = pillY + 30;
+        drawRoundedRect(ctx, hintX, hintY, hintW, hintH, 12);
+        ctx.fillStyle = ok ? "rgba(244, 211, 140, 0.14)" : "rgba(10, 14, 20, 0.84)";
+        ctx.fill();
+        ctx.strokeStyle = ok ? PALETTE.brassLight : "rgba(59, 232, 208, 0.38)";
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        ctx.font = "bold 11px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = ok ? PALETTE.brassLight : PALETTE.teal;
+        ctx.fillText(
+          `MIRROR COUPLING [Z/X/C]: ${activeMirrors}/${lvl.requireMirrors} ACTIVE  •  45° ROTATION`,
+          LOGICAL_WIDTH / 2,
+          hintY + 12.5
+        );
+      } else if (lvl.dualLane) {
         const secDiv = calculateStringDivision(this.secondaryBridge.ratio, this.secondaryTargetHarmonic, lvl.perfectTol, lvl.goodTol);
         const hintW = 584;
         const hintH = 26;
