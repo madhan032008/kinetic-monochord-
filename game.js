@@ -596,6 +596,10 @@
       ];
       this.windPhase = 0;
       this.windSpeed = 1.0;
+      this.windDirection = 1;    // -1 = West, +1 = East
+      this.windStrength = 0.85;  // 0.3..1.8
+      this.gustIntensity = 0;    // 0..1 active gust burst
+      this.gustTimer = 3.5;      // Seconds until next gust
       this.energy = 0;
       this.time = 0;
       this.pointerX = width / 2;
@@ -920,11 +924,22 @@
       this.pointerX = lerp(this.pointerX, pointerX, Math.min(1, dt * 6));
       this.pointerY = lerp(this.pointerY, pointerY, Math.min(1, dt * 6));
 
-      // Gentle gusting wind modulation boosted by string resonance
-      this.windPhase += dt * 0.45;
-      this.windSpeed = 0.85 + Math.sin(this.windPhase) * 0.25 + energy * 0.85;
+      // Dynamic wind simulation: changing strength, smooth direction shifts, and periodic gusts
+      this.windPhase += dt * 0.42;
+      this.windDirection = Math.sin(this.windPhase * 0.28) >= 0 ? 1 : -1;
+      const baseStrength = 0.65 + (Math.sin(this.windPhase) * 0.5 + 0.5) * 0.55;
 
-      // Advance decorative gears & wind turbines
+      this.gustTimer -= dt;
+      if (this.gustTimer <= 0) {
+        this.gustIntensity = 0.75 + Math.random() * 0.25;
+        this.gustTimer = 4.5 + Math.random() * 5.0;
+      }
+      this.gustIntensity = Math.max(0, this.gustIntensity - dt * 0.55);
+
+      this.windStrength = baseStrength + this.gustIntensity * 0.75;
+      this.windSpeed = this.windDirection * this.windStrength * (1 + energy * 0.45);
+
+      // Advance decorative gears & wind turbines (direction & speed driven by wind)
       for (let i = 0; i < this.gears.length; i++) {
         this.gears[i].phase += this.gears[i].speed * this.windSpeed * dt;
       }
@@ -932,19 +947,21 @@
         this.turbines[i].phase += this.turbines[i].speed * this.windSpeed * dt;
       }
 
-      // Advance flowing wind stream ribbons
+      // Advance flowing wind stream ribbons in the active wind direction
       for (let i = 0; i < this.windStreams.length; i++) {
         const ws = this.windStreams[i];
-        ws.x += ws.speed * this.windSpeed * dt;
-        if (ws.x - ws.len > this.width) {
+        ws.x += ws.speed * this.windSpeed * dt * (1 + this.gustIntensity * 0.9);
+        if (this.windDirection > 0 && ws.x - ws.len > this.width) {
           ws.x = -ws.len * 0.4;
+        } else if (this.windDirection < 0 && ws.x + ws.len < 0) {
+          ws.x = this.width + ws.len * 0.4;
         }
       }
 
       const speedBoost = 1 + energy * 1.4;
       for (let i = 0; i < this.motes.length; i++) {
         const m = this.motes[i];
-        m.x += (m.vx + 18 * this.windSpeed) * dt * speedBoost + Math.sin(time * 0.7 + m.phase) * 4 * dt;
+        m.x += (m.vx + 22 * this.windSpeed) * dt * speedBoost + Math.sin(time * 0.7 + m.phase) * 4 * dt;
         m.y += m.vy * dt * speedBoost;
 
         if (m.y < -12) {
@@ -2496,13 +2513,21 @@
         this.string.lastRatio = this.bridgeRatio;
       }
 
-      // Update string physics & momentum-crank flywheel inertia
+      // Update string physics & momentum-crank flywheel inertia (influenced by wind gusts)
       if (this.state !== STATE.PAUSE) {
         this.string.update(dt);
         this.crankAngle += this.crankVelocity * dt;
-        // Rotational drag settles smoothly back toward gentle wind-driven idle speed
-        const idleSpeed = 0.65 + this.background.windSpeed * 0.25;
+        const absWind = Math.abs(this.background.windSpeed);
+        const idleSpeed = 0.65 + absWind * 0.35;
         this.crankVelocity = lerp(this.crankVelocity, idleSpeed, Math.min(1, dt * 0.95));
+
+        // Strong wind gusts gently spin the flywheel and shimmer the monochord string
+        if (this.background.gustIntensity > 0.35) {
+          this.crankVelocity = Math.min(14.0, this.crankVelocity + this.background.gustIntensity * 1.4 * dt);
+          if (this.state === STATE.GAMEPLAY && !this.bridgeDragging && this.nextTargetDelay <= 0) {
+            this.setTargetBridgeRatio(this.targetBridgeRatio + this.background.windDirection * this.background.gustIntensity * 0.008 * dt);
+          }
+        }
         this.crankActivated = this.crankVelocity >= 4.2;
       }
 
@@ -3357,6 +3382,38 @@
             }, { durationOut: 0.14, durationIn: 0.18, accent: PALETTE.brassLight });
           },
         });
+      }
+
+      // Left-hand wind indicator badge (live direction, strength & gust state)
+      if (this.state === STATE.GAMEPLAY || this.state === STATE.FREEPLAY) {
+        const wx = 18;
+        const wy = this.showTelemetry ? 148 : 80;
+        const ww = 166;
+        const wh = 40;
+        const isGust = this.background.gustIntensity > 0.3;
+        drawRoundedRect(ctx, wx, wy, ww, wh, 8);
+        ctx.fillStyle = isGust ? "rgba(59, 232, 208, 0.14)" : "rgba(10, 14, 20, 0.78)";
+        ctx.fill();
+        ctx.strokeStyle = isGust ? PALETTE.teal : "rgba(217, 167, 90, 0.32)";
+        ctx.lineWidth = isGust ? 1.4 : 1;
+        ctx.stroke();
+
+        const arrow = this.background.windDirection >= 0 ? "►" : "◄";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.font = "bold 10px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = isGust ? PALETTE.teal : PALETTE.ivoryMuted;
+        ctx.fillText(isGust ? `WIND ${arrow}  GUST!` : `WIND ${arrow}`, wx + 10, wy + 13);
+
+        // Strength bar
+        const barW = ww - 20;
+        const fillW = barW * clamp(this.background.windStrength / 1.85, 0.08, 1);
+        drawRoundedRect(ctx, wx + 10, wy + 24, barW, 7, 3);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+        ctx.fill();
+        drawRoundedRect(ctx, wx + 10, wy + 24, fillW, 7, 3);
+        ctx.fillStyle = isGust ? PALETTE.teal : PALETTE.brassLight;
+        ctx.fill();
       }
 
       // Bottom subtle control guide bar
