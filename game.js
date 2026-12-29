@@ -1663,6 +1663,10 @@
       this.flashAlpha = 0;
       this.flashColor = PALETTE.teal;
 
+      // Momentum-crank flywheel state
+      this.crankAngle = 0;
+      this.crankVelocity = 0.85; // Gentle wind-driven idle rotation (rad/s)
+
       // Effects
       this.particles = [];
       this.ripples = [];
@@ -2076,6 +2080,7 @@
         const onRatio = nearest.absCents <= 10;
         const color = onRatio ? PALETTE.teal : PALETTE.brassLight;
         this.string.excite(0.95, pluckPos, color, false);
+        this.crankVelocity = Math.min(12.0, this.crankVelocity + (onRatio ? 5.2 : 3.0));
         this.audio.pluck(freq, pluckPos, 0.9, onRatio ? "good" : "neutral");
         this.spawnRipple(pluckX, STRING_CONFIG.y, color, onRatio ? 140 : 95);
         this.spawnParticles(pluckX, STRING_CONFIG.y, color, onRatio ? 18 : 10, 1.0);
@@ -2113,6 +2118,7 @@
         }
 
         this.string.excite(1.15, pluckPos, PALETTE.brassLight, false);
+        this.crankVelocity = Math.min(14.0, this.crankVelocity + 6.5);
         this.audio.pluck(freq, pluckPos, 1.0, "perfect");
         this.spawnRipple(pluckX, STRING_CONFIG.y, PALETTE.brassLight, 230);
         this.spawnRipple(bx, STRING_CONFIG.y, PALETTE.teal, 175);
@@ -2139,6 +2145,7 @@
         }
 
         this.string.excite(0.9, pluckPos, PALETTE.teal, false);
+        this.crankVelocity = Math.min(12.0, this.crankVelocity + 4.2);
         this.audio.pluck(freq, pluckPos, 0.88, "good");
         this.spawnRipple(pluckX, STRING_CONFIG.y, PALETTE.teal, 165);
         this.spawnParticles(bx, STRING_CONFIG.y, PALETTE.teal, 16, 1.0);
@@ -2310,9 +2317,13 @@
         this.player.update(dt, 0, false, PLATFORMS, null);
       }
 
-      // Update string physics
+      // Update string physics & momentum-crank flywheel inertia
       if (this.state !== STATE.PAUSE) {
         this.string.update(dt);
+        this.crankAngle += this.crankVelocity * dt;
+        // Rotational drag settles smoothly back toward gentle wind-driven idle speed
+        const idleSpeed = 0.65 + this.background.windSpeed * 0.25;
+        this.crankVelocity = lerp(this.crankVelocity, idleSpeed, Math.min(1, dt * 1.1));
       }
 
       // Screen shake & flash decay
@@ -2749,6 +2760,23 @@
       this.drawFixedPost(ctx, xL, y, "NUT");
       this.drawFixedPost(ctx, xR, y, "PIN");
 
+      // 5.5 Momentum-crank flywheel, crank arm & connecting rod (right mechanism)
+      this.drawMomentumCrank(ctx, xR + 48, y, xR, y);
+
+      // 5.6 Clearly visible harmonic division diamond nodes along the string axis
+      for (let i = 0; i < HARMONICS.length; i++) {
+        const h = HARMONICS[i];
+        if (h.ratio < STRING_CONFIG.minRatio || h.ratio > STRING_CONFIG.maxRatio) continue;
+        if (h.tier > 2) continue;
+        const dx = ratioToX(h.ratio);
+        ctx.save();
+        ctx.translate(dx, y);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = "rgba(244, 211, 140, 0.42)";
+        ctx.fillRect(-2.4, -2.4, 4.8, 4.8);
+        ctx.restore();
+      }
+
       // 6. Active sounding length bracket above the string
       ctx.strokeStyle = "rgba(244, 211, 140, 0.28)";
       ctx.lineWidth = 1;
@@ -2829,6 +2857,98 @@
       ctx.textBaseline = "middle";
       ctx.fillStyle = nearest.absCents <= 8 ? PALETTE.teal : PALETTE.brassLight;
       ctx.fillText(`${freq.toFixed(1)} Hz`, bx, y + 138);
+
+      ctx.restore();
+    }
+
+    drawMomentumCrank(ctx, cx, cy, pinX, pinY) {
+      const r = 34;
+      const crankR = 20;
+      const handleX = cx + Math.cos(this.crankAngle) * crankR;
+      const handleY = cy + Math.sin(this.crankAngle) * crankR;
+      const momentumFrac = clamp((this.crankVelocity - 0.6) / 10.5, 0, 1);
+
+      ctx.save();
+
+      // Stored momentum gauge arc around the flywheel
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 9, -Math.PI * 0.75, -Math.PI * 0.75 + Math.PI * 1.5);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      if (momentumFrac > 0.02) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r + 9, -Math.PI * 0.75, -Math.PI * 0.75 + Math.PI * 1.5 * momentumFrac);
+        ctx.strokeStyle = momentumFrac > 0.6 ? PALETTE.brassLight : PALETTE.teal;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
+      // Rotating brass inertia flywheel
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(this.crankAngle);
+
+      // Outer heavy rim
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.strokeStyle = PALETTE.brassMid;
+      ctx.lineWidth = 6.5;
+      ctx.stroke();
+      ctx.strokeStyle = PALETTE.brassLight;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      // 4 machined flywheel spokes
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2;
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a) * (r - 2), Math.sin(a) * (r - 2));
+      }
+      ctx.strokeStyle = PALETTE.brassDark;
+      ctx.lineWidth = 3.2;
+      ctx.stroke();
+
+      // Brass counterweight dot on rim
+      ctx.beginPath();
+      ctx.arc(r - 4, 0, 4.2, 0, Math.PI * 2);
+      ctx.fillStyle = PALETTE.brassLight;
+      ctx.fill();
+      ctx.restore();
+
+      // Connecting rod linking flywheel crank pin to the fixed bridge tension block
+      ctx.beginPath();
+      ctx.moveTo(pinX + 6, pinY);
+      ctx.lineTo(handleX, handleY);
+      ctx.strokeStyle = PALETTE.ivoryMuted;
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      // Center axle cap
+      ctx.beginPath();
+      ctx.arc(cx, cy, 6.5, 0, Math.PI * 2);
+      ctx.fillStyle = PALETTE.brassDark;
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.brassLight;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Crank handle pivot pin
+      ctx.beginPath();
+      ctx.arc(handleX, handleY, 4.8, 0, Math.PI * 2);
+      ctx.fillStyle = momentumFrac > 0.35 ? PALETTE.teal : PALETTE.brassLight;
+      ctx.fill();
+      ctx.strokeStyle = "#141820";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      ctx.font = "bold 9px ui-monospace, Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.fillStyle = PALETTE.ivoryDim;
+      ctx.fillText("CRANK", cx, cy + r + 20);
 
       ctx.restore();
     }
