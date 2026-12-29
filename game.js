@@ -1752,6 +1752,108 @@
     }
   }
 
+  /**
+   * MirrorPanel — interactive reflective glass mirror paired with a toggle switch.
+   * Each toggle rotates the panel exactly 45 degrees (PI/4 rad) with smooth animation.
+   */
+  class MirrorPanel {
+    constructor(opts) {
+      this.id = opts.id;
+      this.label = opts.label;
+      this.x = opts.x;
+      this.y = opts.y;
+      this.switchX = opts.switchX;
+      this.switchY = opts.switchY;
+      this.step = 0;            // Integer rotation step (0..7 => 0°..315°)
+      this.angleDeg = 0;        // Exact tracked angle in degrees
+      this.targetAngleRad = 0;  // Target angle in radians
+      this.displayAngleRad = 0; // Smoothly animated angle in radians
+      this.switchOn = false;
+      this.glint = 0;
+    }
+
+    toggle() {
+      this.switchOn = !this.switchOn;
+      this.step = (this.step + 1) % 8;
+      this.angleDeg = this.step * 45;
+      this.targetAngleRad += Math.PI / 4; // Rotate exactly +45°
+      this.glint = 1.0;
+    }
+
+    update(dt) {
+      this.displayAngleRad = lerp(this.displayAngleRad, this.targetAngleRad, Math.min(1, dt * 11));
+      this.glint = Math.max(0, this.glint - dt * 2.2);
+    }
+
+    hitTestSwitch(px, py) {
+      return Math.abs(px - this.switchX) <= 34 && Math.abs(py - this.switchY) <= 16;
+    }
+
+    render(ctx) {
+      // 1. Subtle connector conduit from switch to mirror pivot
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(this.switchX, this.switchY - 12);
+      ctx.lineTo(this.x, this.y + 18);
+      ctx.strokeStyle = this.switchOn ? "rgba(59, 232, 208, 0.38)" : "rgba(217, 167, 90, 0.22)";
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // 2. Rotating mirror panel frame & reflective glass
+      ctx.save();
+      ctx.translate(this.x, this.y);
+      ctx.rotate(this.displayAngleRad);
+
+      // Brass backing plate
+      drawRoundedRect(ctx, -32, -7, 64, 14, 4);
+      ctx.fillStyle = PALETTE.brassDark;
+      ctx.fill();
+      ctx.strokeStyle = this.glint > 0.1 ? PALETTE.teal : PALETTE.brassLight;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Reflective silver-teal mirror glass strip
+      drawRoundedRect(ctx, -28, -4, 56, 5, 2);
+      const glassAlpha = 0.55 + this.glint * 0.4;
+      ctx.fillStyle = `rgba(175, 240, 238, ${glassAlpha})`;
+      ctx.fill();
+
+      // Center brass pivot pin
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = PALETTE.brassLight;
+      ctx.fill();
+      ctx.strokeStyle = "#141820";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+
+      // 3. Paired toggle switch pill + exact degree readout
+      drawRoundedRect(ctx, this.switchX - 30, this.switchY - 12, 60, 24, 12);
+      ctx.fillStyle = this.switchOn ? "rgba(59, 232, 208, 0.18)" : "rgba(18, 22, 30, 0.9)";
+      ctx.fill();
+      ctx.strokeStyle = this.switchOn ? PALETTE.teal : "rgba(217, 167, 90, 0.42)";
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+
+      // Switch toggle knob
+      const knobX = this.switchOn ? this.switchX + 14 : this.switchX - 14;
+      ctx.beginPath();
+      ctx.arc(knobX, this.switchY, 6.5, 0, Math.PI * 2);
+      ctx.fillStyle = this.switchOn ? PALETTE.teal : PALETTE.brassLight;
+      ctx.fill();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "bold 9px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = PALETTE.ivoryMuted;
+      ctx.fillText(`${this.label} ${this.angleDeg}°`, this.switchX, this.switchY - 21);
+      ctx.restore();
+    }
+  }
+
   // ------------------------------------------------------------------------
   // 6. MAIN GAME CLASS
   // ------------------------------------------------------------------------
@@ -1829,6 +1931,12 @@
         initialRatio: 0.5,
         accent: PALETTE.teal,
       });
+
+      // Interactive mirror panels paired with toggle switches (exact 45° rotation)
+      this.mirrors = [
+        new MirrorPanel({ id: "M1", label: "M1 [Z]", x: 280, y: 204, switchX: 280, switchY: 280 }),
+        new MirrorPanel({ id: "M2", label: "M2 [X]", x: 1000, y: 204, switchX: 1000, switchY: 280 }),
+      ];
 
       // Effects
       this.particles = [];
@@ -1986,6 +2094,18 @@
         return;
       }
 
+      // Check interactive mirror toggle switches (each rotates its mirror exactly 45°)
+      for (let i = 0; i < this.mirrors.length; i++) {
+        const m = this.mirrors[i];
+        if (m.hitTestSwitch(x, y)) {
+          m.toggle();
+          this.audio.uiClick();
+          this.spawnParticles(m.x, m.y, PALETTE.teal, 10, 0.7);
+          this.addFloater(m.x, m.y - 34, `${m.id} → ${m.angleDeg}°`, PALETTE.teal, 13);
+          return;
+        }
+      }
+
       // Check if grabbing the secondary upper track bridge (Q/E or mouse drag)
       const sbx = this.secondaryBridge.getX();
       if (Math.abs(x - sbx) <= 22 && y >= 348 && y <= 388) {
@@ -2123,6 +2243,22 @@
       }
 
       if (this.state !== STATE.GAMEPLAY && this.state !== STATE.FREEPLAY) {
+        return;
+      }
+
+      // Mirror switch hotkeys (Z / X rotate M1 / M2 by exactly 45°)
+      if (code === "KeyZ" && this.mirrors[0]) {
+        this.mirrors[0].toggle();
+        this.audio.uiClick();
+        this.spawnParticles(this.mirrors[0].x, this.mirrors[0].y, PALETTE.teal, 10, 0.7);
+        this.addFloater(this.mirrors[0].x, this.mirrors[0].y - 34, `M1 → ${this.mirrors[0].angleDeg}°`, PALETTE.teal, 13);
+        return;
+      }
+      if (code === "KeyX" && this.mirrors[1]) {
+        this.mirrors[1].toggle();
+        this.audio.uiClick();
+        this.spawnParticles(this.mirrors[1].x, this.mirrors[1].y, PALETTE.teal, 10, 0.7);
+        this.addFloater(this.mirrors[1].x, this.mirrors[1].y - 34, `M2 → ${this.mirrors[1].angleDeg}°`, PALETTE.teal, 13);
         return;
       }
 
@@ -2534,6 +2670,11 @@
         this.string.lastRatio = this.bridgeRatio;
       }
 
+      // Update interactive mirror panel animations
+      for (let i = 0; i < this.mirrors.length; i++) {
+        this.mirrors[i].update(dt);
+      }
+
       // Update string physics & momentum-crank flywheel inertia (influenced by wind gusts)
       if (this.state !== STATE.PAUSE) {
         this.string.update(dt);
@@ -2640,8 +2781,13 @@
       // Layer 1: Cached soundboard + animated acoustic background
       this.background.render(ctx);
 
-      // Layer 2: Reactive harmonic chamber resonators
+      // Layer 2: Reactive harmonic chamber resonators & interactive mirror panels
       this.drawResonators(ctx);
+      if (this.state === STATE.GAMEPLAY || this.state === STATE.FREEPLAY) {
+        for (let i = 0; i < this.mirrors.length; i++) {
+          this.mirrors[i].render(ctx);
+        }
+      }
 
       // Layer 3: Expanding acoustic ripple rings
       this.drawRipples(ctx);
