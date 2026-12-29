@@ -1603,6 +1603,63 @@
     }
   }
 
+  /**
+   * MovableBridge — a mechanical brass bridge carriage that travels along a
+   * designated horizontal track with strict boundary clamping and end-stop feedback.
+   */
+  class MovableBridge {
+    constructor(opts) {
+      this.id = opts.id || "bridge";
+      this.label = opts.label || "BRIDGE";
+      this.trackY = opts.trackY;
+      this.minRatio = opts.minRatio;
+      this.maxRatio = opts.maxRatio;
+      this.ratio = clamp(opts.initialRatio || 0.5, this.minRatio, this.maxRatio);
+      this.targetRatio = this.ratio;
+      this.dragging = false;
+      this.bumperHit = 0; // Brief visual flash when hitting track end-stop
+      this.accent = opts.accent || PALETTE.brassLight;
+    }
+
+    setTargetRatio(r) {
+      const clamped = clamp(r, this.minRatio, this.maxRatio);
+      if (clamped !== r) {
+        this.bumperHit = 1.0;
+      }
+      this.targetRatio = clamped;
+    }
+
+    nudge(deltaRatio) {
+      this.setTargetRatio(this.targetRatio + deltaRatio);
+    }
+
+    update(dt) {
+      this.ratio = lerp(this.ratio, this.targetRatio, Math.min(1, dt * 22));
+      this.ratio = clamp(this.ratio, this.minRatio, this.maxRatio);
+      this.bumperHit = Math.max(0, this.bumperHit - dt * 3.5);
+    }
+
+    getX() {
+      return ratioToX(this.ratio);
+    }
+
+    drawTrackBumpers(ctx) {
+      const leftX = ratioToX(this.minRatio);
+      const rightX = ratioToX(this.maxRatio);
+      const hitGlow = this.bumperHit > 0.05;
+      ctx.save();
+      for (const bx of [leftX, rightX]) {
+        drawRoundedRect(ctx, bx - 4, this.trackY - 12, 8, 24, 2);
+        ctx.fillStyle = hitGlow ? PALETTE.amber : PALETTE.brassDark;
+        ctx.fill();
+        ctx.strokeStyle = hitGlow ? PALETTE.brassLight : "rgba(244, 211, 140, 0.45)";
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
   // ------------------------------------------------------------------------
   // 6. MAIN GAME CLASS
   // ------------------------------------------------------------------------
@@ -1666,6 +1723,17 @@
       // Momentum-crank flywheel state
       this.crankAngle = 0;
       this.crankVelocity = 0.85; // Gentle wind-driven idle rotation (rad/s)
+
+      // Designated mechanical tracks & movable bridges
+      this.secondaryBridge = new MovableBridge({
+        id: "overtone",
+        label: "NODE STOP",
+        trackY: 368,
+        minRatio: 0.16,
+        maxRatio: 0.96,
+        initialRatio: 0.5,
+        accent: PALETTE.teal,
+      });
 
       // Effects
       this.particles = [];
@@ -1786,6 +1854,7 @@
 
       window.addEventListener("pointerup", () => {
         this.bridgeDragging = false;
+        this.secondaryBridge.dragging = false;
       });
 
       window.addEventListener("keydown", (e) => {
@@ -1819,6 +1888,20 @@
       }
 
       if (this.state !== STATE.GAMEPLAY && this.state !== STATE.FREEPLAY) {
+        return;
+      }
+
+      // Check if grabbing the secondary upper track bridge (Q/E or mouse drag)
+      const sbx = this.secondaryBridge.getX();
+      if (Math.abs(x - sbx) <= 22 && y >= 348 && y <= 388) {
+        this.secondaryBridge.dragging = true;
+        return;
+      }
+
+      // Clicking along the upper mechanical track repositions the secondary bridge
+      if (y >= 354 && y <= 382 && x >= ratioToX(this.secondaryBridge.minRatio) && x <= ratioToX(this.secondaryBridge.maxRatio)) {
+        this.secondaryBridge.dragging = true;
+        this.secondaryBridge.setTargetRatio(xToRatio(x));
         return;
       }
 
@@ -1872,6 +1955,9 @@
       if (this.state === STATE.GAMEPLAY || this.state === STATE.FREEPLAY) {
         if (this.bridgeDragging) {
           this.setTargetBridgeRatio(xToRatio(x));
+        }
+        if (this.secondaryBridge.dragging) {
+          this.secondaryBridge.setTargetRatio(xToRatio(x));
         }
       }
 
@@ -2267,6 +2353,13 @@
         if (this.keys.ArrowRight || this.keys.KeyD) {
           this.setTargetBridgeRatio(this.targetBridgeRatio + speed * dt);
         }
+        if (this.keys.KeyQ) {
+          this.secondaryBridge.nudge(-speed * 0.9 * dt);
+        }
+        if (this.keys.KeyE) {
+          this.secondaryBridge.nudge(speed * 0.9 * dt);
+        }
+        this.secondaryBridge.update(dt);
 
         this.bridgeRatio = lerp(this.bridgeRatio, this.targetBridgeRatio, Math.min(1, dt * 22));
 
@@ -2776,6 +2869,34 @@
         ctx.fillRect(-2.4, -2.4, 4.8, 4.8);
         ctx.restore();
       }
+
+      // 5.7 Upper secondary mechanical track & movable node-stop bridge (Q/E or drag)
+      const sLeft = ratioToX(this.secondaryBridge.minRatio);
+      const sRight = ratioToX(this.secondaryBridge.maxRatio);
+      const sY = this.secondaryBridge.trackY;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(sLeft, sY);
+      ctx.lineTo(sRight, sY);
+      ctx.strokeStyle = "rgba(59, 232, 208, 0.22)";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      this.secondaryBridge.drawTrackBumpers(ctx);
+
+      const sbx = this.secondaryBridge.getX();
+      drawRoundedRect(ctx, sbx - 11, sY - 9, 22, 18, 4);
+      ctx.fillStyle = "rgba(22, 32, 38, 0.92)";
+      ctx.fill();
+      ctx.strokeStyle = this.secondaryBridge.dragging ? PALETTE.brassLight : PALETTE.teal;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(sbx, sY + 9);
+      ctx.lineTo(sbx, y - 4);
+      ctx.strokeStyle = "rgba(59, 232, 208, 0.35)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
 
       // 6. Active sounding length bracket above the string
       ctx.strokeStyle = "rgba(244, 211, 140, 0.28)";
