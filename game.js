@@ -137,6 +137,38 @@
     return (r > 0 ? "+" : "") + r + "¢";
   }
 
+  /**
+   * Computes exact string division metrics for the movable bridge relative to
+   * total string length and the current target harmonic ratio.
+   */
+  function calculateStringDivision(bridgeRatio, targetHarmonic, perfectTol = 12, goodTol = 28) {
+    const lengthRatio = clamp(bridgeRatio, STRING_CONFIG.minRatio, STRING_CONFIG.maxRatio);
+    const activeLengthPx = lengthRatio * STRING_CONFIG.length;
+    const pitchRatio = 1 / lengthRatio;
+    const frequencyHz = STRING_CONFIG.baseFreq * pitchRatio;
+    const targetRatio = targetHarmonic ? targetHarmonic.ratio : 1;
+    const targetFreq = STRING_CONFIG.baseFreq / targetRatio;
+    const centsError = centsBetween(frequencyHz, targetFreq);
+    const absCents = Math.abs(centsError);
+    const deltaRatio = lengthRatio - targetRatio;
+    const deltaPx = deltaRatio * STRING_CONFIG.length;
+    const isExactMatch = absCents <= perfectTol;
+    const isCloseMatch = absCents <= goodTol;
+    return {
+      lengthRatio,
+      activeLengthPx,
+      pitchRatio,
+      frequencyHz,
+      targetRatio,
+      deltaRatio,
+      deltaPx,
+      centsError,
+      absCents,
+      isExactMatch,
+      isCloseMatch,
+    };
+  }
+
   function pointInRect(px, py, rect) {
     return px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h;
   }
@@ -2763,6 +2795,32 @@
       const targetHz = Math.round(ratioToFreq(this.targetHarmonic.ratio));
       ctx.fillText(`${this.targetHarmonic.label}  •  ${this.targetHarmonic.note}  (${targetHz} Hz)`, LOGICAL_WIDTH / 2, badgeY + 37);
 
+      // Real-time string division calculation strip & exact-match feedback
+      const lvl = this.getCurrentLevel();
+      const div = calculateStringDivision(this.bridgeRatio, this.targetHarmonic, lvl.perfectTol, lvl.goodTol);
+      const pillW = 368;
+      const pillH = 24;
+      const pillX = LOGICAL_WIDTH / 2 - pillW / 2;
+      const pillY = badgeY + badgeH + 8;
+      drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 12);
+      ctx.fillStyle = div.isExactMatch ? "rgba(244, 211, 140, 0.16)" :
+        div.isCloseMatch ? "rgba(59, 232, 208, 0.12)" : "rgba(12, 16, 22, 0.84)";
+      ctx.fill();
+      ctx.strokeStyle = div.isExactMatch ? PALETTE.brassLight :
+        div.isCloseMatch ? PALETTE.teal : "rgba(217, 167, 90, 0.28)";
+      ctx.lineWidth = div.isExactMatch ? 1.5 : 1;
+      ctx.stroke();
+
+      const statusText = div.isExactMatch ? "EXACT MATCH" : div.isCloseMatch ? "CLOSE" : "ALIGNING";
+      const statusColor = div.isExactMatch ? PALETTE.brassLight : div.isCloseMatch ? PALETTE.teal : PALETTE.ivoryMuted;
+      ctx.font = "bold 11px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = statusColor;
+      ctx.fillText(
+        `L/L₀ ${div.lengthRatio.toFixed(3)}  •  ${formatSignedCents(div.centsError)}  •  ${statusText}`,
+        LOGICAL_WIDTH / 2,
+        pillY + 12.5
+      );
+
       ctx.restore();
     }
 
@@ -2954,7 +3012,16 @@
       ctx.stroke();
       ctx.globalAlpha = 1;
 
-      // Live diamond reticle at contact point
+      // Live diamond reticle at contact point with exact-match halo
+      if (bridgeAligned) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(bx, y, 16 + Math.sin(this.time * 8) * 3, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(244, 211, 140, 0.75)";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.save();
       ctx.translate(bx, y);
       ctx.rotate(Math.PI / 4);
