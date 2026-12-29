@@ -597,9 +597,12 @@
       this.windPhase = 0;
       this.windSpeed = 1.0;
       this.windDirection = 1;    // -1 = West, +1 = East
-      this.windStrength = 0.85;  // 0.3..1.8
+      this.windStrength = 0.85;  // 0.18..1.8
       this.gustIntensity = 0;    // 0..1 active gust burst
       this.gustTimer = 3.5;      // Seconds until next gust
+      this.lullCountdown = 14.0; // Seconds until next wind lull
+      this.lullDuration = 0;     // Remaining lull seconds
+      this.lullActive = false;
       this.energy = 0;
       this.time = 0;
       this.pointerX = width / 2;
@@ -936,7 +939,24 @@
       }
       this.gustIntensity = Math.max(0, this.gustIntensity - dt * 0.55);
 
-      this.windStrength = baseStrength + this.gustIntensity * 0.75;
+      // Wind lull countdown & calm period management
+      if (this.lullActive) {
+        this.lullDuration -= dt;
+        if (this.lullDuration <= 0) {
+          this.lullActive = false;
+          this.lullDuration = 0;
+          this.lullCountdown = 15.0 + Math.random() * 6.0;
+        }
+      } else {
+        this.lullCountdown -= dt;
+        if (this.lullCountdown <= 0) {
+          this.lullActive = true;
+          this.lullDuration = 5.5;
+          this.gustIntensity = 0;
+        }
+      }
+
+      this.windStrength = this.lullActive ? 0.18 : (baseStrength + this.gustIntensity * 0.75);
       this.windSpeed = this.windDirection * this.windStrength * (1 + energy * 0.45);
 
       // Advance decorative gears & wind turbines (direction & speed driven by wind)
@@ -1796,6 +1816,7 @@
       this.crankAngle = 0;
       this.crankVelocity = 0.85; // Gentle wind-driven idle rotation (rad/s)
       this.crankActivated = false;
+      this.isStalled = false;
       this.playerMomentum = 0;
 
       // Designated mechanical tracks & movable bridges
@@ -2528,7 +2549,21 @@
             this.setTargetBridgeRatio(this.targetBridgeRatio + this.background.windDirection * this.background.gustIntensity * 0.008 * dt);
           }
         }
-        this.crankActivated = this.crankVelocity >= 4.2;
+        // Stall condition during wind lull & recovery via controlled player movement
+        const wasStalled = this.isStalled;
+        if (this.state === STATE.GAMEPLAY && this.background.lullActive && this.crankVelocity < 1.05) {
+          this.isStalled = true;
+        } else if (this.isStalled && this.crankVelocity >= 2.2) {
+          this.isStalled = false;
+          this.spawnParticles(STRING_CONFIG.xRight + 48, STRING_CONFIG.y, PALETTE.teal, 16, 1.0);
+          this.addFloater(LOGICAL_WIDTH / 2, 232, "MOMENTUM RECOVERED", PALETTE.teal, 18);
+        } else if (!this.background.lullActive && this.isStalled && this.crankVelocity >= 1.5) {
+          this.isStalled = false;
+        }
+        if (this.isStalled && !wasStalled) {
+          this.addFloater(LOGICAL_WIDTH / 2, 232, "WIND LULL — MOVE TO RECOVER!", PALETTE.amber, 18);
+        }
+        this.crankActivated = this.crankVelocity >= 4.2 && !this.isStalled;
       }
 
       // Screen shake & flash decay
@@ -3402,8 +3437,25 @@
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.font = "bold 10px ui-monospace, Consolas, monospace";
-        ctx.fillStyle = isGust ? PALETTE.teal : PALETTE.ivoryMuted;
-        ctx.fillText(isGust ? `WIND ${arrow}  GUST!` : `WIND ${arrow}`, wx + 10, wy + 13);
+        const isLull = this.background.lullActive;
+        const isWarn = !isLull && this.background.lullCountdown <= 4.0;
+        let windLabel = `WIND ${arrow}`;
+        let windColor = PALETTE.ivoryMuted;
+        if (this.isStalled) {
+          windLabel = "STALLED • MOVE!";
+          windColor = PALETTE.crimson;
+        } else if (isLull) {
+          windLabel = `LULL ${this.background.lullDuration.toFixed(1)}s`;
+          windColor = PALETTE.amber;
+        } else if (isWarn) {
+          windLabel = `LULL IN ${Math.ceil(this.background.lullCountdown)}s`;
+          windColor = PALETTE.amber;
+        } else if (isGust) {
+          windLabel = `WIND ${arrow}  GUST!`;
+          windColor = PALETTE.teal;
+        }
+        ctx.fillStyle = windColor;
+        ctx.fillText(windLabel, wx + 10, wy + 13);
 
         // Strength bar
         const barW = ww - 20;
