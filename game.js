@@ -1932,10 +1932,11 @@
         accent: PALETTE.teal,
       });
 
-      // Interactive mirror panels paired with toggle switches (exact 45° rotation)
+      // Interactive mirror panels paired with switches placed throughout the environment
       this.mirrors = [
         new MirrorPanel({ id: "M1", label: "M1 [Z]", x: 280, y: 204, switchX: 280, switchY: 280 }),
         new MirrorPanel({ id: "M2", label: "M2 [X]", x: 1000, y: 204, switchX: 1000, switchY: 280 }),
+        new MirrorPanel({ id: "M3", label: "M3 [C]", x: 640, y: 212, switchX: 640, switchY: 556 }),
       ];
 
       // Effects
@@ -2246,7 +2247,7 @@
         return;
       }
 
-      // Mirror switch hotkeys (Z / X rotate M1 / M2 by exactly 45°)
+      // Mirror switch hotkeys (Z / X / C rotate M1 / M2 / M3 by exactly 45°)
       if (code === "KeyZ" && this.mirrors[0]) {
         this.mirrors[0].toggle();
         this.audio.uiClick();
@@ -2259,6 +2260,13 @@
         this.audio.uiClick();
         this.spawnParticles(this.mirrors[1].x, this.mirrors[1].y, PALETTE.teal, 10, 0.7);
         this.addFloater(this.mirrors[1].x, this.mirrors[1].y - 34, `M2 → ${this.mirrors[1].angleDeg}°`, PALETTE.teal, 13);
+        return;
+      }
+      if (code === "KeyC" && this.mirrors[2]) {
+        this.mirrors[2].toggle();
+        this.audio.uiClick();
+        this.spawnParticles(this.mirrors[2].x, this.mirrors[2].y, PALETTE.teal, 10, 0.7);
+        this.addFloater(this.mirrors[2].x, this.mirrors[2].y - 34, `M3 → ${this.mirrors[2].angleDeg}°`, PALETTE.teal, 13);
         return;
       }
 
