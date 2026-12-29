@@ -78,7 +78,7 @@
 
   // Six progressively challenging acoustic levels for Level Selection
   const LEVELS = [
-    { id: 1, numeral: "I",   name: "First Pulse",       ratios: ["1:1", "1:2"],                                                             targetHits: 5,  duration: 9.0, perfectTol: 16, goodTol: 36, desc: "Unison & Octave" },
+    { id: 1, numeral: "I",   name: "First Pulse",       ratios: ["1:2"],                                                                      targetHits: 1,  duration: 24.0, perfectTol: 18, goodTol: 42, desc: "Learn Bridge Alignment (1:2)", tutorial: true },
     { id: 2, numeral: "II",  name: "Pythagorean Fifth", ratios: ["1:1", "1:2", "2:3", "3:4"],                                               targetHits: 6,  duration: 8.0, perfectTol: 14, goodTol: 32, desc: "Adds 2:3 & 3:4" },
     { id: 3, numeral: "III", name: "Just Thirds",       ratios: ["1:1", "1:2", "2:3", "3:4", "4:5", "5:6"],                                 targetHits: 7,  duration: 7.2, perfectTol: 13, goodTol: 29, desc: "Adds 4:5 & 5:6" },
     { id: 4, numeral: "IV",  name: "Harmonic Sixths",   ratios: ["1:2", "2:3", "3:4", "4:5", "5:6", "3:5", "8:9"],                          targetHits: 8,  duration: 6.4, perfectTol: 12, goodTol: 26, desc: "Adds 3:5 & 8:9" },
@@ -2692,12 +2692,18 @@
         const idleSpeed = 0.65 + absWind * 0.35;
         this.crankVelocity = lerp(this.crankVelocity, idleSpeed, Math.min(1, dt * 0.95));
 
-        // Strong wind gusts gently spin the flywheel and shimmer the monochord string
-        if (this.background.gustIntensity > 0.35) {
+        // Keep Stage I calm: no wind lulls or stall interruptions during onboarding
+        const inTutorial = this.state === STATE.GAMEPLAY && this.getCurrentLevel().tutorial;
+        if (!inTutorial && this.background.gustIntensity > 0.35) {
           this.crankVelocity = Math.min(14.0, this.crankVelocity + this.background.gustIntensity * 1.4 * dt);
           if (this.state === STATE.GAMEPLAY && !this.bridgeDragging && this.nextTargetDelay <= 0) {
             this.setTargetBridgeRatio(this.targetBridgeRatio + this.background.windDirection * this.background.gustIntensity * 0.008 * dt);
           }
+        }
+        if (inTutorial) {
+          this.background.lullActive = false;
+          this.background.lullCountdown = 18;
+          this.isStalled = false;
         }
         // Stall condition during wind lull & recovery via controlled player movement
         const wasStalled = this.isStalled;
@@ -2792,7 +2798,8 @@
 
       // Layer 2: Reactive harmonic chamber resonators, mirror panels & converged beam
       this.drawResonators(ctx);
-      if (this.state === STATE.GAMEPLAY || this.state === STATE.FREEPLAY) {
+      const isTutorial = this.state === STATE.GAMEPLAY && this.getCurrentLevel().tutorial;
+      if ((this.state === STATE.GAMEPLAY || this.state === STATE.FREEPLAY) && !isTutorial) {
         const alignedCount = this.mirrors.filter((m) => m.step % 2 === 1).length;
         // Draw subtle reflected harmonic beams from toggled mirrors toward the rosette center
         ctx.save();
@@ -3107,6 +3114,17 @@
         pillY + 12.5
       );
 
+      // Clean onboarding guidance for Stage I
+      if (lvl.tutorial) {
+        ctx.font = "12px 'Segoe UI', system-ui, sans-serif";
+        ctx.fillStyle = PALETTE.teal;
+        ctx.fillText(
+          "Slide the brass bridge to 1:2 (center) • Press SPACE or click the string to pluck",
+          LOGICAL_WIDTH / 2,
+          pillY + 40
+        );
+      }
+
       ctx.restore();
     }
 
@@ -3214,33 +3232,36 @@
         ctx.restore();
       }
 
-      // 5.7 Upper secondary mechanical track & movable node-stop bridge (Q/E or drag)
-      const sLeft = ratioToX(this.secondaryBridge.minRatio);
-      const sRight = ratioToX(this.secondaryBridge.maxRatio);
-      const sY = this.secondaryBridge.trackY;
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(sLeft, sY);
-      ctx.lineTo(sRight, sY);
-      ctx.strokeStyle = "rgba(59, 232, 208, 0.22)";
-      ctx.lineWidth = 3;
-      ctx.stroke();
-      this.secondaryBridge.drawTrackBumpers(ctx);
+      // 5.7 Upper secondary mechanical track & movable node-stop bridge (hidden in Stage I tutorial)
+      const hideSecondary = this.state === STATE.GAMEPLAY && this.getCurrentLevel().tutorial;
+      if (!hideSecondary) {
+        const sLeft = ratioToX(this.secondaryBridge.minRatio);
+        const sRight = ratioToX(this.secondaryBridge.maxRatio);
+        const sY = this.secondaryBridge.trackY;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(sLeft, sY);
+        ctx.lineTo(sRight, sY);
+        ctx.strokeStyle = "rgba(59, 232, 208, 0.22)";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        this.secondaryBridge.drawTrackBumpers(ctx);
 
-      const sbx = this.secondaryBridge.getX();
-      drawRoundedRect(ctx, sbx - 11, sY - 9, 22, 18, 4);
-      ctx.fillStyle = "rgba(22, 32, 38, 0.92)";
-      ctx.fill();
-      ctx.strokeStyle = this.secondaryBridge.dragging ? PALETTE.brassLight : PALETTE.teal;
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(sbx, sY + 9);
-      ctx.lineTo(sbx, y - 4);
-      ctx.strokeStyle = "rgba(59, 232, 208, 0.35)";
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.restore();
+        const sbx = this.secondaryBridge.getX();
+        drawRoundedRect(ctx, sbx - 11, sY - 9, 22, 18, 4);
+        ctx.fillStyle = "rgba(22, 32, 38, 0.92)";
+        ctx.fill();
+        ctx.strokeStyle = this.secondaryBridge.dragging ? PALETTE.brassLight : PALETTE.teal;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(sbx, sY + 9);
+        ctx.lineTo(sbx, y - 4);
+        ctx.strokeStyle = "rgba(59, 232, 208, 0.35)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+      }
 
       // 6. Active sounding length bracket above the string
       ctx.strokeStyle = "rgba(244, 211, 140, 0.28)";
