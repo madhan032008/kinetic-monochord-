@@ -1,0 +1,2091 @@
+/* ==========================================================================
+   KINETIC MONOCHORD — PHASE 1
+   Single-screen 2D HTML5 Canvas acoustic resonance game.
+   Consistent logical resolution: 1280 x 720 (16:9), DPR-scaled crispness.
+   ========================================================================== */
+
+(() => {
+  "use strict";
+
+  // ------------------------------------------------------------------------
+  // 1. LOGICAL CONFIGURATION & CONSTANTS
+  // ------------------------------------------------------------------------
+  const LOGICAL_WIDTH = 1280;
+  const LOGICAL_HEIGHT = 720;
+
+  const STRING_CONFIG = {
+    xLeft: 124,          // Fixed Nut position
+    xRight: 1156,        // Fixed End Bridge position
+    y: 416,              // String baseline Y
+    length: 1032,        // Total open sounding length (px)
+    baseFreq: 220.0,     // A3 fundamental frequency (Hz)
+    minRatio: 0.24,      // Shortest bridge stop (~A5)
+    maxRatio: 1.0,       // Open string (A3)
+    modes: 7,            // Standing wave harmonic modes
+  };
+
+  // Pure Just Intonation harmonic intervals mapped to string length ratios
+  // Length ratio L/L0 produces pitch ratio f/f0 = L0/L.
+  const HARMONICS = [
+    { id: "1:1",  ratio: 1 / 1,  label: "1:1",  note: "A3",  interval: "Unison",        tier: 1 },
+    { id: "8:9",  ratio: 8 / 9,  label: "8:9",  note: "B3",  interval: "Major 2nd",     tier: 2 },
+    { id: "5:6",  ratio: 5 / 6,  label: "5:6",  note: "C4",  interval: "Minor 3rd",     tier: 2 },
+    { id: "4:5",  ratio: 4 / 5,  label: "4:5",  note: "C#4", interval: "Major 3rd",     tier: 2 },
+    { id: "3:4",  ratio: 3 / 4,  label: "3:4",  note: "D4",  interval: "Perfect 4th",   tier: 1 },
+    { id: "2:3",  ratio: 2 / 3,  label: "2:3",  note: "E4",  interval: "Perfect 5th",   tier: 1 },
+    { id: "3:5",  ratio: 3 / 5,  label: "3:5",  note: "F#4", interval: "Major 6th",     tier: 2 },
+    { id: "8:15", ratio: 8 / 15, label: "8:15", note: "G#4", interval: "Major 7th",     tier: 3 },
+    { id: "1:2",  ratio: 1 / 2,  label: "1:2",  note: "A4",  interval: "Octave",        tier: 1 },
+    { id: "2:5",  ratio: 2 / 5,  label: "2:5",  note: "C#5", interval: "Major 10th",    tier: 3 },
+    { id: "3:8",  ratio: 3 / 8,  label: "3:8",  note: "D5",  interval: "Perfect 11th",  tier: 3 },
+    { id: "1:3",  ratio: 1 / 3,  label: "1:3",  note: "E5",  interval: "Twelfth",       tier: 2 },
+    { id: "1:4",  ratio: 1 / 4,  label: "1:4",  note: "A5",  interval: "Double Octave", tier: 3 },
+  ];
+
+  // Number-key quick-focus shortcuts in harmonic order
+  const QUICK_RATIOS = [1 / 1, 8 / 9, 5 / 6, 4 / 5, 3 / 4, 2 / 3, 3 / 5, 1 / 2, 1 / 3];
+
+  const PALETTE = {
+    bgDeep: "#0e1116",
+    bgBoard: "#171b22",
+    bgBoardLight: "#1f2530",
+    brassDark: "#7b5825",
+    brassMid: "#c9974c",
+    brassLight: "#f4d38c",
+    ivory: "#f4eee2",
+    ivoryMuted: "#a8a296",
+    ivoryDim: "#68665f",
+    teal: "#3be8d0",
+    tealSoft: "rgba(59, 232, 208, 0.28)",
+    amber: "#ffaa4c",
+    amberSoft: "rgba(255, 170, 76, 0.28)",
+    crimson: "#ff6666",
+    crimsonSoft: "rgba(255, 102, 102, 0.28)",
+    gridLine: "rgba(217, 167, 90, 0.06)",
+    stringIdle: "#d8ceb8",
+    stringMuted: "#474a50",
+  };
+
+  const STATE = {
+    TITLE: "TITLE",
+    PLAYING: "PLAYING",
+    FREEPLAY: "FREEPLAY",
+    PAUSED: "PAUSED",
+    GAMEOVER: "GAMEOVER",
+  };
+
+  const STORAGE_KEY_BEST = "kinetic_monochord_best_v1";
+
+  // ------------------------------------------------------------------------
+  // 2. UTILITY FUNCTIONS
+  // ------------------------------------------------------------------------
+  const clamp = (v, min, max) => (v < min ? min : v > max ? max : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+
+  function ratioToX(ratio) {
+    return STRING_CONFIG.xLeft + ratio * STRING_CONFIG.length;
+  }
+
+  function xToRatio(x) {
+    return clamp((x - STRING_CONFIG.xLeft) / STRING_CONFIG.length, STRING_CONFIG.minRatio, STRING_CONFIG.maxRatio);
+  }
+
+  function ratioToFreq(ratio) {
+    return STRING_CONFIG.baseFreq / clamp(ratio, 0.1, 1.5);
+  }
+
+  function centsBetween(freqA, freqB) {
+    return 1200 * Math.log2(freqA / freqB);
+  }
+
+  function findNearestHarmonic(ratio) {
+    let best = HARMONICS[0];
+    let bestAbsCents = Infinity;
+    const f = ratioToFreq(ratio);
+    for (let i = 0; i < HARMONICS.length; i++) {
+      const h = HARMONICS[i];
+      const absC = Math.abs(centsBetween(f, ratioToFreq(h.ratio)));
+      if (absC < bestAbsCents) {
+        bestAbsCents = absC;
+        best = h;
+      }
+    }
+    return {
+      harmonic: best,
+      cents: centsBetween(f, ratioToFreq(best.ratio)),
+      absCents: bestAbsCents,
+    };
+  }
+
+  function formatSignedCents(cents) {
+    const r = Math.round(cents);
+    if (r === 0) return "0¢";
+    return (r > 0 ? "+" : "") + r + "¢";
+  }
+
+  function pointInRect(px, py, rect) {
+    return px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h;
+  }
+
+  function drawRoundedRect(ctx, x, y, w, h, r) {
+    const radius = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.arcTo(x + w, y, x + w, y + h, radius);
+    ctx.arcTo(x + w, y + h, x, y + h, radius);
+    ctx.arcTo(x, y + h, x, y, radius);
+    ctx.arcTo(x, y, x + w, y, radius);
+    ctx.closePath();
+  }
+
+  // ------------------------------------------------------------------------
+  // 3. WEB AUDIO SYNTHESIS ENGINE
+  // ------------------------------------------------------------------------
+  class AudioEngine {
+    constructor() {
+      this.ctx = null;
+      this.master = null;
+      this.delay = null;
+      this.delayGain = null;
+      this.muted = false;
+      this.lastTickTime = 0;
+    }
+
+    unlock() {
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        this.ctx = new AudioCtx();
+
+        this.master = this.ctx.createGain();
+        this.master.gain.value = this.muted ? 0 : 0.42;
+
+        // Subtle warm chamber delay for acoustic body
+        this.delay = this.ctx.createDelay(0.6);
+        this.delay.delayTime.value = 0.19;
+        const feedback = this.ctx.createGain();
+        feedback.gain.value = 0.24;
+        const lp = this.ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.value = 1800;
+
+        this.delayGain = this.ctx.createGain();
+        this.delayGain.gain.value = 0.22;
+
+        this.master.connect(this.ctx.destination);
+        this.master.connect(this.delay);
+        this.delay.connect(lp);
+        lp.connect(feedback);
+        feedback.connect(this.delay);
+        lp.connect(this.delayGain);
+        this.delayGain.connect(this.ctx.destination);
+      }
+
+      if (this.ctx && this.ctx.state === "suspended") {
+        this.ctx.resume().catch(() => {});
+      }
+    }
+
+    toggleMute() {
+      this.muted = !this.muted;
+      if (this.master && this.ctx) {
+        this.master.gain.setTargetAtTime(this.muted ? 0 : 0.42, this.ctx.currentTime, 0.03);
+      }
+      return this.muted;
+    }
+
+    pluck(freq, pluckPos = 0.35, gainScale = 1.0, quality = "neutral") {
+      if (this.muted) return;
+      this.unlock();
+      if (!this.ctx) return;
+
+      const now = this.ctx.currentTime;
+      const bodyGain = this.ctx.createGain();
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = "lowpass";
+
+      const isMiss = quality === "miss";
+      const startCutoff = isMiss ? freq * 2.2 : Math.min(9500, freq * 12);
+      const endCutoff = Math.max(260, freq * 1.4);
+      const duration = isMiss ? 0.45 : quality === "perfect" ? 2.5 : 1.75;
+
+      filter.frequency.setValueAtTime(startCutoff, now);
+      filter.frequency.exponentialRampToValueAtTime(endCutoff, now + duration * 0.72);
+      filter.Q.value = isMiss ? 1.0 : 2.1;
+
+      bodyGain.gain.setValueAtTime(0.0001, now);
+      bodyGain.gain.linearRampToValueAtTime(0.55 * gainScale, now + 0.008);
+      bodyGain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+
+      filter.connect(bodyGain);
+      bodyGain.connect(this.master);
+
+      // Additive harmonic partials shaped by sin(n * pi * pluckPos)
+      const partials = isMiss ? 3 : 6;
+      for (let n = 1; n <= partials; n++) {
+        const osc = this.ctx.createOscillator();
+        const partialGain = this.ctx.createGain();
+        const modeAmp = Math.abs(Math.sin(n * Math.PI * clamp(pluckPos, 0.08, 0.92)));
+        const amp = (1 / Math.pow(n, 1.32)) * (0.28 + 0.72 * modeAmp);
+
+        osc.type = n === 1 ? "triangle" : "sine";
+        // Subtle inharmonicity / dissonance when missed
+        const detune = isMiss ? (n % 2 === 0 ? 48 : -34) : (n * n * 0.35);
+        osc.frequency.setValueAtTime(freq * n, now);
+        osc.detune.setValueAtTime(detune, now);
+
+        const partialDecay = duration / (1 + (n - 1) * 0.58);
+        partialGain.gain.setValueAtTime(0.0001, now);
+        partialGain.gain.linearRampToValueAtTime(amp * 0.48, now + 0.005);
+        partialGain.gain.exponentialRampToValueAtTime(0.0001, now + partialDecay);
+
+        osc.connect(partialGain);
+        partialGain.connect(filter);
+        osc.start(now);
+        osc.stop(now + partialDecay + 0.05);
+      }
+
+      // Short wooden pluck transient
+      const noiseLen = Math.floor(this.ctx.sampleRate * 0.025);
+      const buf = this.ctx.createBuffer(1, noiseLen, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < noiseLen; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (noiseLen * 0.25));
+      }
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = buf;
+      const nFilter = this.ctx.createBiquadFilter();
+      nFilter.type = "bandpass";
+      nFilter.frequency.value = Math.min(4000, freq * 4.5);
+      nFilter.Q.value = 1.8;
+      const nGain = this.ctx.createGain();
+      nGain.gain.value = 0.22 * gainScale;
+      noise.connect(nFilter);
+      nFilter.connect(nGain);
+      nGain.connect(this.master);
+      noise.start(now);
+
+      // Sympathetic fifth chime on PERFECT resonance
+      if (quality === "perfect") {
+        this.chime(freq * 1.5, 0.04, 0.12, 1.3);
+        this.chime(freq * 2.0, 0.09, 0.09, 1.6);
+      } else if (quality === "good") {
+        this.chime(freq * 2.0, 0.05, 0.06, 0.9);
+      }
+    }
+
+    chime(freq, delaySec, vol, dur) {
+      if (!this.ctx || this.muted) return;
+      const t = this.ctx.currentTime + delaySec;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(vol, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(t);
+      osc.stop(t + dur + 0.04);
+    }
+
+    tickBridge() {
+      if (!this.ctx || this.muted || this.ctx.state !== "running") return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastTickTime < 0.055) return;
+      this.lastTickTime = now;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(920, now);
+      osc.frequency.exponentialRampToValueAtTime(340, now + 0.025);
+      g.gain.setValueAtTime(0.05, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.03);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.035);
+    }
+
+    uiClick() {
+      this.unlock();
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.exponentialRampToValueAtTime(780, now + 0.045);
+      g.gain.setValueAtTime(0.09, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.08);
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // 4. STANDING WAVE & VISUAL EFFECTS
+  // ------------------------------------------------------------------------
+  class MonochordString {
+    constructor() {
+      this.modes = [];
+      for (let n = 1; n <= STRING_CONFIG.modes; n++) {
+        this.modes.push({
+          n,
+          amp: 0,
+          phase: 0,
+          omega: 0,
+          decay: 1.4,
+        });
+      }
+      this.glow = 0;
+      this.glowColor = PALETTE.brassLight;
+      this.shakeTime = 0;
+    }
+
+    excite(strength, pluckPos = 0.35, color = PALETTE.brassLight, dissonant = false) {
+      const p = clamp(pluckPos, 0.08, 0.92);
+      for (let i = 0; i < this.modes.length; i++) {
+        const m = this.modes[i];
+        const shape = Math.sin(m.n * Math.PI * p);
+        const targetAmp = strength * (44 / Math.pow(m.n, 1.38)) * (0.28 + 0.72 * Math.abs(shape));
+        m.amp = Math.max(m.amp * 0.35, targetAmp);
+        m.phase = shape >= 0 ? 0 : Math.PI;
+        // Visualized standing-wave angular frequency (slow enough to read crisply)
+        m.omega = dissonant ? 26 + m.n * 19.3 : 22 + m.n * 16.5;
+        m.decay = dissonant ? 3.2 + m.n * 0.85 : 1.05 + m.n * 0.42;
+      }
+      this.glow = Math.min(1.0, this.glow + strength * 0.9);
+      this.glowColor = color;
+      if (dissonant) {
+        this.shakeTime = 0.28;
+      }
+    }
+
+    ambientShimmer(dt, time) {
+      const m1 = this.modes[0];
+      const m2 = this.modes[1];
+      m1.amp = Math.max(m1.amp, 2.6 + Math.sin(time * 0.9) * 1.1);
+      m1.omega = 9;
+      m1.decay = 0.1;
+      m2.amp = Math.max(m2.amp, 1.2 + Math.cos(time * 1.3) * 0.5);
+      m2.omega = 15;
+      m2.decay = 0.1;
+      this.glow = Math.max(0.18, this.glow - dt * 0.4);
+      this.glowColor = PALETTE.brassLight;
+    }
+
+    update(dt) {
+      for (let i = 0; i < this.modes.length; i++) {
+        const m = this.modes[i];
+        m.phase += m.omega * dt;
+        m.amp *= Math.exp(-m.decay * dt);
+        if (m.amp < 0.04) m.amp = 0;
+      }
+      this.glow = Math.max(0, this.glow - dt * 0.95);
+      this.shakeTime = Math.max(0, this.shakeTime - dt);
+    }
+
+    displacementAt(u) {
+      let y = 0;
+      for (let i = 0; i < this.modes.length; i++) {
+        const m = this.modes[i];
+        if (m.amp <= 0.04) continue;
+        y += m.amp * Math.sin(m.n * Math.PI * u) * Math.sin(m.phase);
+      }
+      return y;
+    }
+
+    energy() {
+      let sum = 0;
+      for (let i = 0; i < this.modes.length; i++) {
+        sum += this.modes[i].amp;
+      }
+      return clamp(sum / 46, 0, 1);
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // 5. MAIN GAME CLASS
+  // ------------------------------------------------------------------------
+  class KineticMonochordGame {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext("2d");
+      this.dpr = 1;
+
+      this.audio = new AudioEngine();
+      this.string = new MonochordString();
+
+      this.state = STATE.TITLE;
+      this.time = 0;
+      this.lastFrameTime = 0;
+      this.rafId = 0;
+
+      // Bridge & pointer state
+      this.bridgeRatio = 2 / 3;
+      this.targetBridgeRatio = 2 / 3;
+      this.bridgeDragging = false;
+      this.pointerX = LOGICAL_WIDTH / 2;
+      this.pointerY = LOGICAL_HEIGHT / 2;
+      this.hoveredButtonId = null;
+      this.lastNearestId = null;
+
+      // Keyboard input state
+      this.keys = Object.create(null);
+
+      // Gameplay stats
+      this.score = 0;
+      this.bestScore = this.loadBestScore();
+      this.combo = 0;
+      this.maxCombo = 0;
+      this.wave = 1;
+      this.integrity = 5;
+      this.maxIntegrity = 5;
+      this.hits = 0;
+      this.perfects = 0;
+      this.attempts = 0;
+      this.hitsInWave = 0;
+
+      // Current harmonic challenge
+      this.targetHarmonic = HARMONICS[5]; // 2:3 Perfect 5th
+      this.targetTimer = 0;
+      this.targetDuration = 7.5;
+      this.targetQueue = [];
+      this.chainTotal = 1;
+      this.chainIndex = 0;
+      this.nextTargetDelay = 0;
+      this.screenShake = 0;
+      this.flashAlpha = 0;
+      this.flashColor = PALETTE.teal;
+
+      // Effects
+      this.particles = [];
+      this.ripples = [];
+      this.floaters = [];
+      this.resonators = this.createResonators();
+
+      // Cached procedural soundboard texture
+      this.boardCanvas = this.createSoundboardCache();
+
+      // Interactive UI hit regions (populated each render)
+      this.buttons = [];
+
+      // Bind listeners
+      this.bindEvents();
+      this.resizeCanvas();
+      this.lastFrameTime = performance.now();
+      this.loop(this.lastFrameTime);
+    }
+
+    loadBestScore() {
+      try {
+        const val = parseInt(localStorage.getItem(STORAGE_KEY_BEST), 10);
+        return Number.isFinite(val) && val > 0 ? val : 0;
+      } catch {
+        return 0;
+      }
+    }
+
+    saveBestScore(val) {
+      try {
+        localStorage.setItem(STORAGE_KEY_BEST, String(val));
+      } catch {
+        // Ignore storage errors (private mode, etc.)
+      }
+    }
+
+    createResonators() {
+      // Decorative & reactive chamber tuning orbs orbiting subtly above the soundboard
+      const orbs = [];
+      for (let i = 0; i < 11; i++) {
+        orbs.push({
+          x: STRING_CONFIG.xLeft + 52 + i * ((STRING_CONFIG.length - 104) / 10),
+          baseY: 222 + Math.sin(i * 0.9) * 34,
+          radius: 7 + (i % 3) * 3,
+          pulse: 0,
+          phase: i * 0.72,
+          color: i % 2 === 0 ? PALETTE.brassLight : PALETTE.teal,
+        });
+      }
+      return orbs;
+    }
+
+    createSoundboardCache() {
+      const off = document.createElement("canvas");
+      off.width = LOGICAL_WIDTH;
+      off.height = LOGICAL_HEIGHT;
+      const c = off.getContext("2d");
+
+      // Rich radial slate-ebony soundboard backdrop
+      const bg = c.createRadialGradient(
+        LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.46, 60,
+        LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5, 860
+      );
+      bg.addColorStop(0, "#20252f");
+      bg.addColorStop(0.55, "#151920");
+      bg.addColorStop(1, "#0b0d11");
+      c.fillStyle = bg;
+      c.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+      // Subtle architectural brushed wood/metal horizontal grain lines
+      c.save();
+      for (let y = 0; y < LOGICAL_HEIGHT; y += 3) {
+        const wave = Math.sin(y * 0.045) * 0.5 + 0.5;
+        const alpha = 0.012 + wave * 0.015;
+        c.fillStyle = y % 6 === 0 ? `rgba(255,244,218,${alpha})` : `rgba(0,0,0,${alpha * 1.4})`;
+        c.fillRect(0, y, LOGICAL_WIDTH, 1);
+      }
+      c.restore();
+
+      // Engraved acoustic coordinate grid
+      c.strokeStyle = PALETTE.gridLine;
+      c.lineWidth = 1;
+      for (let x = 64; x < LOGICAL_WIDTH; x += 64) {
+        c.beginPath();
+        c.moveTo(x, 0);
+        c.lineTo(x, LOGICAL_HEIGHT);
+        c.stroke();
+      }
+      for (let y = 64; y < LOGICAL_HEIGHT; y += 64) {
+        c.beginPath();
+        c.moveTo(0, y);
+        c.lineTo(LOGICAL_WIDTH, y);
+        c.stroke();
+      }
+
+      // Recessed acoustic rosette ring centered behind the string
+      const cx = LOGICAL_WIDTH / 2;
+      const cy = STRING_CONFIG.y;
+      c.save();
+      c.translate(cx, cy);
+      for (let r = 92; r <= 232; r += 28) {
+        c.beginPath();
+        c.arc(0, 0, r, 0, Math.PI * 2);
+        c.strokeStyle = r === 148 ? "rgba(217, 167, 90, 0.14)" : "rgba(217, 167, 90, 0.055)";
+        c.lineWidth = r === 148 ? 1.5 : 1;
+        c.stroke();
+      }
+      // Subtle radial degree ticks on rosette
+      for (let a = 0; a < 36; a++) {
+        const ang = (a / 36) * Math.PI * 2;
+        const inner = a % 3 === 0 ? 136 : 142;
+        c.beginPath();
+        c.moveTo(Math.cos(ang) * inner, Math.sin(ang) * inner);
+        c.lineTo(Math.cos(ang) * 154, Math.sin(ang) * 154);
+        c.strokeStyle = a % 3 === 0 ? "rgba(244, 211, 140, 0.14)" : "rgba(244, 211, 140, 0.06)";
+        c.lineWidth = 1;
+        c.stroke();
+      }
+      c.restore();
+
+      // Instrument wooden/brass body deck frame
+      const deckX = 68;
+      const deckY = 306;
+      const deckW = LOGICAL_WIDTH - 136;
+      const deckH = 264;
+      const deckGrad = c.createLinearGradient(0, deckY, 0, deckY + deckH);
+      deckGrad.addColorStop(0, "rgba(42, 34, 25, 0.72)");
+      deckGrad.addColorStop(0.5, "rgba(24, 27, 34, 0.88)");
+      deckGrad.addColorStop(1, "rgba(18, 20, 25, 0.92)");
+      drawRoundedRect(c, deckX, deckY, deckW, deckH, 16);
+      c.fillStyle = deckGrad;
+      c.fill();
+      c.lineWidth = 1.5;
+      c.strokeStyle = "rgba(217, 167, 90, 0.28)";
+      c.stroke();
+
+      // Inner bevel rule
+      drawRoundedRect(c, deckX + 8, deckY + 8, deckW - 16, deckH - 16, 11);
+      c.lineWidth = 1;
+      c.strokeStyle = "rgba(255, 255, 255, 0.05)";
+      c.stroke();
+
+      // Subtle corner rivets on instrument deck
+      const rivets = [
+        [deckX + 20, deckY + 20],
+        [deckX + deckW - 20, deckY + 20],
+        [deckX + 20, deckY + deckH - 20],
+        [deckX + deckW - 20, deckY + deckH - 20],
+      ];
+      for (const [rx, ry] of rivets) {
+        c.beginPath();
+        c.arc(rx, ry, 3.6, 0, Math.PI * 2);
+        c.fillStyle = PALETTE.brassDark;
+        c.fill();
+        c.beginPath();
+        c.arc(rx - 1, ry - 1, 1.3, 0, Math.PI * 2);
+        c.fillStyle = PALETTE.brassLight;
+        c.fill();
+      }
+
+      // Ruler track groove beneath the string
+      const trackY = 478;
+      drawRoundedRect(c, STRING_CONFIG.xLeft - 8, trackY, STRING_CONFIG.length + 16, 56, 8);
+      c.fillStyle = "rgba(8, 10, 14, 0.65)";
+      c.fill();
+      c.lineWidth = 1;
+      c.strokeStyle = "rgba(217, 167, 90, 0.2)";
+      c.stroke();
+
+      // Fine linear centimeter-style graduations along the monochord scale
+      for (let i = 0; i <= 100; i++) {
+        const u = i / 100;
+        const x = STRING_CONFIG.xLeft + u * STRING_CONFIG.length;
+        const major = i % 10 === 0;
+        const mid = i % 5 === 0;
+        c.beginPath();
+        c.moveTo(x, trackY + 2);
+        c.lineTo(x, trackY + (major ? 14 : mid ? 9 : 6));
+        c.strokeStyle = major ? "rgba(244, 211, 140, 0.42)" : "rgba(244, 238, 226, 0.14)";
+        c.lineWidth = major ? 1.2 : 1;
+        c.stroke();
+      }
+
+      // Subtle vignette along outer edges
+      const vig = c.createRadialGradient(
+        LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2, 340,
+        LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2, 760
+      );
+      vig.addColorStop(0, "rgba(0,0,0,0)");
+      vig.addColorStop(1, "rgba(0,0,0,0.48)");
+      c.fillStyle = vig;
+      c.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+      return off;
+    }
+
+    // ----------------------------------------------------------------------
+    // 6. RESIZE & COORDINATE MAPPING
+    // ----------------------------------------------------------------------
+    resizeCanvas() {
+      const dpr = clamp(window.devicePixelRatio || 1, 1, 2);
+      this.dpr = dpr;
+      this.canvas.width = Math.round(LOGICAL_WIDTH * dpr);
+      this.canvas.height = Math.round(LOGICAL_HEIGHT * dpr);
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    clientToLogical(clientX, clientY) {
+      const rect = this.canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return { x: LOGICAL_WIDTH / 2, y: LOGICAL_HEIGHT / 2 };
+      }
+      return {
+        x: ((clientX - rect.left) / rect.width) * LOGICAL_WIDTH,
+        y: ((clientY - rect.top) / rect.height) * LOGICAL_HEIGHT,
+      };
+    }
+
+    // ----------------------------------------------------------------------
+    // 7. INPUT HANDLING
+    // ----------------------------------------------------------------------
+    bindEvents() {
+      window.addEventListener("resize", () => this.resizeCanvas());
+
+      this.canvas.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        this.canvas.focus({ preventScroll: true });
+        this.audio.unlock();
+        const pt = this.clientToLogical(e.clientX, e.clientY);
+        this.pointerX = pt.x;
+        this.pointerY = pt.y;
+        this.handlePointerDown(pt.x, pt.y);
+      });
+
+      window.addEventListener("pointermove", (e) => {
+        const pt = this.clientToLogical(e.clientX, e.clientY);
+        this.pointerX = pt.x;
+        this.pointerY = pt.y;
+        this.handlePointerMove(pt.x, pt.y);
+      });
+
+      window.addEventListener("pointerup", () => {
+        this.bridgeDragging = false;
+      });
+
+      window.addEventListener("keydown", (e) => {
+        if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", " "].includes(e.key) || e.code === "Space") {
+          e.preventDefault();
+        }
+        this.audio.unlock();
+
+        if (!e.repeat) {
+          this.handleKeyPress(e);
+        }
+        this.keys[e.code] = true;
+      });
+
+      window.addEventListener("keyup", (e) => {
+        this.keys[e.code] = false;
+      });
+    }
+
+    handlePointerDown(x, y) {
+      // Check canvas UI buttons first
+      for (let i = 0; i < this.buttons.length; i++) {
+        const btn = this.buttons[i];
+        if (pointInRect(x, y, btn)) {
+          this.audio.uiClick();
+          btn.onClick();
+          return;
+        }
+      }
+
+      if (this.state !== STATE.PLAYING && this.state !== STATE.FREEPLAY) {
+        return;
+      }
+
+      // Check if grabbing the brass bridge handle directly
+      const bx = ratioToX(this.bridgeRatio);
+      if (Math.abs(x - bx) <= 24 && y >= 388 && y <= 488) {
+        this.bridgeDragging = true;
+        return;
+      }
+
+      // Check if clicking in the bridge rail / ruler zone (y >= 464) -> jump & drag bridge
+      const inRulerZone = y >= 464 && y <= 558;
+      if (inRulerZone) {
+        this.bridgeDragging = true;
+        this.setTargetBridgeRatio(xToRatio(x));
+        return;
+      }
+
+      // Check if clicking directly on the string body or soundboard
+      const nearString = y >= 312 && y <= 464;
+      if (nearString) {
+        // Clicking to the right of the bridge repositions the bridge smoothly and grabs it
+        if (x > bx + 18) {
+          this.setTargetBridgeRatio(xToRatio(x));
+          this.bridgeDragging = true;
+        } else {
+          // Clicking along the active vibrating segment plucks at that exact acoustic position
+          const activeLen = Math.max(40, bx - STRING_CONFIG.xLeft);
+          const pluckPos = clamp((x - STRING_CONFIG.xLeft) / activeLen, 0.1, 0.9);
+          this.pluck(pluckPos);
+        }
+      }
+    }
+
+    handlePointerMove(x, y) {
+      this.hoveredButtonId = null;
+      for (let i = 0; i < this.buttons.length; i++) {
+        const btn = this.buttons[i];
+        if (pointInRect(x, y, btn)) {
+          this.hoveredButtonId = btn.id;
+          break;
+        }
+      }
+
+      if (this.state === STATE.PLAYING || this.state === STATE.FREEPLAY) {
+        if (this.bridgeDragging) {
+          this.setTargetBridgeRatio(xToRatio(x));
+        }
+        // Subtle pointer-follow hint when hovering the ruler track? No, keep dragging crisp & intentional.
+      }
+
+      this.canvas.style.cursor = this.hoveredButtonId ? "pointer" :
+        (this.state === STATE.PLAYING || this.state === STATE.FREEPLAY) ? (this.bridgeDragging ? "grabbing" : "crosshair") : "default";
+    }
+
+    handleKeyPress(e) {
+      const code = e.code;
+
+      if (code === "KeyM") {
+        this.audio.toggleMute();
+        return;
+      }
+
+      if (code === "Escape" || code === "KeyP") {
+        if (this.state === STATE.PLAYING || this.state === STATE.FREEPLAY) {
+          this.state = STATE.PAUSED;
+          this.audio.uiClick();
+        } else if (this.state === STATE.PAUSED) {
+          this.state = this.prevPlayState || STATE.PLAYING;
+          this.audio.uiClick();
+        }
+        return;
+      }
+
+      if (code === "KeyR" && (this.state === STATE.PLAYING || this.state === STATE.GAMEOVER || this.state === STATE.PAUSED)) {
+        this.startPlayMode();
+        return;
+      }
+
+      if (this.state === STATE.TITLE) {
+        if (code === "Space" || code === "Enter") {
+          this.startPlayMode();
+        }
+        return;
+      }
+
+      if (this.state === STATE.GAMEOVER) {
+        if (code === "Space" || code === "Enter") {
+          this.startPlayMode();
+        }
+        return;
+      }
+
+      if (this.state !== STATE.PLAYING && this.state !== STATE.FREEPLAY) {
+        return;
+      }
+
+      // Pluck keys
+      if (code === "Space" || code === "Enter" || code === "ArrowUp" || code === "KeyW") {
+        this.pluck(0.35);
+        return;
+      }
+
+      // Number keys 1..9 jump bridge directly to classic harmonic ratios
+      if (code.startsWith("Digit")) {
+        const idx = parseInt(code.slice(5), 10) - 1;
+        if (idx >= 0 && idx < QUICK_RATIOS.length) {
+          this.setTargetBridgeRatio(QUICK_RATIOS[idx]);
+          this.audio.tickBridge();
+        }
+      }
+    }
+
+    setTargetBridgeRatio(r) {
+      this.targetBridgeRatio = clamp(r, STRING_CONFIG.minRatio, STRING_CONFIG.maxRatio);
+    }
+
+    // ----------------------------------------------------------------------
+    // 8. GAME STATE TRANSITIONS
+    // ----------------------------------------------------------------------
+    startPlayMode() {
+      this.audio.uiClick();
+      this.prevPlayState = STATE.PLAYING;
+      this.state = STATE.PLAYING;
+      this.score = 0;
+      this.combo = 0;
+      this.maxCombo = 0;
+      this.wave = 1;
+      this.integrity = this.maxIntegrity;
+      this.hits = 0;
+      this.perfects = 0;
+      this.attempts = 0;
+      this.hitsInWave = 0;
+      this.particles.length = 0;
+      this.ripples.length = 0;
+      this.floaters.length = 0;
+      this.targetBridgeRatio = 1.0;
+      this.bridgeRatio = 1.0;
+      this.nextTargetDelay = 0.25;
+      this.targetQueue = [];
+      this.pickNextTarget(true);
+    }
+
+    startFreePlay() {
+      this.audio.uiClick();
+      this.prevPlayState = STATE.FREEPLAY;
+      this.state = STATE.FREEPLAY;
+      this.particles.length = 0;
+      this.ripples.length = 0;
+      this.floaters.length = 0;
+      this.targetBridgeRatio = 2 / 3;
+      this.bridgeRatio = 2 / 3;
+      this.string.excite(0.5, 0.35, PALETTE.teal, false);
+      this.audio.pluck(ratioToFreq(2 / 3), 0.35, 0.65, "good");
+    }
+
+    returnToTitle() {
+      this.audio.uiClick();
+      this.state = STATE.TITLE;
+      this.bridgeDragging = false;
+      this.particles.length = 0;
+      this.ripples.length = 0;
+      this.floaters.length = 0;
+    }
+
+    pickNextTarget(avoidSame = true) {
+      const maxTier = this.wave >= 4 ? 3 : this.wave >= 2 ? 2 : 1;
+      const pool = HARMONICS.filter((h) => h.tier <= maxTier);
+      let choice = pool[Math.floor(Math.random() * pool.length)];
+      if (avoidSame && pool.length > 1 && choice.id === this.targetHarmonic.id) {
+        choice = pool[(pool.indexOf(choice) + 1 + Math.floor(Math.random() * (pool.length - 1))) % pool.length];
+      }
+      this.targetHarmonic = choice;
+      // Smooth wave pacing: generous early, brisk later
+      this.targetDuration = Math.max(3.6, 8.2 - (this.wave - 1) * 0.62);
+      this.targetTimer = this.targetDuration;
+    }
+
+    // ----------------------------------------------------------------------
+    // 9. PLUCK & RESONANCE EVALUATION
+    // ----------------------------------------------------------------------
+    pluck(pluckPos = 0.35) {
+      const freq = ratioToFreq(this.bridgeRatio);
+      const bx = ratioToX(this.bridgeRatio);
+      const pluckX = STRING_CONFIG.xLeft + pluckPos * (bx - STRING_CONFIG.xLeft);
+
+      if (this.state === STATE.FREEPLAY) {
+        const nearest = findNearestHarmonic(this.bridgeRatio);
+        const onRatio = nearest.absCents <= 10;
+        const color = onRatio ? PALETTE.teal : PALETTE.brassLight;
+        this.string.excite(0.95, pluckPos, color, false);
+        this.audio.pluck(freq, pluckPos, 0.9, onRatio ? "good" : "neutral");
+        this.spawnRipple(pluckX, STRING_CONFIG.y, color, onRatio ? 140 : 95);
+        this.spawnParticles(pluckX, STRING_CONFIG.y, color, onRatio ? 18 : 10, 1.0);
+        this.pulseResonators(bx, onRatio ? 0.9 : 0.45);
+        if (onRatio) {
+          this.addFloater(bx, STRING_CONFIG.y - 68, `${nearest.harmonic.label}  ${nearest.harmonic.interval}`, PALETTE.teal, 16);
+        }
+        return;
+      }
+
+      if (this.state !== STATE.PLAYING || this.nextTargetDelay > 0) return;
+
+      const targetFreq = ratioToFreq(this.targetHarmonic.ratio);
+      const centsErr = Math.abs(centsBetween(freq, targetFreq));
+      const perfectTol = Math.max(9, 15 - (this.wave - 1) * 0.8);
+      const goodTol = Math.max(22, 34 - (this.wave - 1) * 1.6);
+
+      this.attempts++;
+
+      if (centsErr <= perfectTol) {
+        // PERFECT RESONANCE
+        this.hits++;
+        this.perfects++;
+        this.combo++;
+        this.hitsInWave++;
+        if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+        const mult = Math.min(8, 1 + Math.floor(this.combo / 3));
+        const timeBonus = Math.round((this.targetTimer / this.targetDuration) * 120);
+        const gained = (300 + timeBonus) * mult;
+        this.score += gained;
+        if (this.score > this.bestScore) {
+          this.bestScore = this.score;
+          this.saveBestScore(this.bestScore);
+        }
+
+        this.string.excite(1.15, pluckPos, PALETTE.brassLight, false);
+        this.audio.pluck(freq, pluckPos, 1.0, "perfect");
+        this.spawnRipple(pluckX, STRING_CONFIG.y, PALETTE.brassLight, 230);
+        this.spawnRipple(bx, STRING_CONFIG.y, PALETTE.teal, 175);
+        this.spawnParticles(bx, STRING_CONFIG.y, PALETTE.brassLight, 28, 1.35);
+        this.spawnParticles(pluckX, STRING_CONFIG.y, PALETTE.teal, 14, 1.0);
+        this.pulseResonators(bx, 1.0);
+        this.flashAlpha = 0.22;
+        this.flashColor = PALETTE.brassLight;
+        this.addFloater(bx, STRING_CONFIG.y - 78, `PERFECT  +${gained}`, PALETTE.brassLight, 22);
+        this.advanceAfterHit();
+      } else if (centsErr <= goodTol) {
+        // GOOD HARMONIC MATCH
+        this.hits++;
+        this.combo++;
+        this.hitsInWave++;
+        if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+        const mult = Math.min(8, 1 + Math.floor(this.combo / 3));
+        const timeBonus = Math.round((this.targetTimer / this.targetDuration) * 70);
+        const gained = (150 + timeBonus) * mult;
+        this.score += gained;
+        if (this.score > this.bestScore) {
+          this.bestScore = this.score;
+          this.saveBestScore(this.bestScore);
+        }
+
+        this.string.excite(0.9, pluckPos, PALETTE.teal, false);
+        this.audio.pluck(freq, pluckPos, 0.88, "good");
+        this.spawnRipple(pluckX, STRING_CONFIG.y, PALETTE.teal, 165);
+        this.spawnParticles(bx, STRING_CONFIG.y, PALETTE.teal, 16, 1.0);
+        this.pulseResonators(bx, 0.72);
+        this.flashAlpha = 0.14;
+        this.flashColor = PALETTE.teal;
+        this.addFloater(bx, STRING_CONFIG.y - 74, `RESONANT  +${gained}`, PALETTE.teal, 19);
+        this.advanceAfterHit();
+      } else {
+        // DISSONANT MISS
+        this.registerMiss("DISSONANT", pluckX, pluckPos, freq);
+      }
+    }
+
+    advanceAfterHit() {
+      // Level up every 5 successful resonances
+      if (this.hitsInWave >= 5) {
+        this.wave++;
+        this.hitsInWave = 0;
+        if (this.integrity < this.maxIntegrity) {
+          this.integrity++;
+        }
+        this.addFloater(LOGICAL_WIDTH / 2, 168, `WAVE ${this.wave}  •  HARMONICS EXPANDED`, PALETTE.brassLight, 20);
+        this.spawnRipple(LOGICAL_WIDTH / 2, STRING_CONFIG.y, PALETTE.brassLight, 340);
+      }
+      this.nextTargetDelay = 0.48;
+    }
+
+    registerMiss(label, pluckX, pluckPos = 0.35, freq = ratioToFreq(this.bridgeRatio)) {
+      this.combo = 0;
+      this.integrity = Math.max(0, this.integrity - 1);
+      this.screenShake = 11;
+      this.flashAlpha = 0.24;
+      this.flashColor = PALETTE.crimson;
+
+      this.string.excite(0.75, pluckPos, PALETTE.crimson, true);
+      this.audio.pluck(freq, pluckPos, 0.72, "miss");
+      this.spawnRipple(pluckX, STRING_CONFIG.y, PALETTE.crimson, 130);
+      this.spawnParticles(pluckX, STRING_CONFIG.y, PALETTE.crimson, 16, 0.9);
+      this.addFloater(ratioToX(this.bridgeRatio), STRING_CONFIG.y - 74, label, PALETTE.crimson, 19);
+
+      if (this.integrity <= 0) {
+        this.state = STATE.GAMEOVER;
+        this.bridgeDragging = false;
+      } else {
+        this.nextTargetDelay = 0.65;
+      }
+    }
+
+    spawnParticles(x, y, color, count, speedScale = 1) {
+      for (let i = 0; i < count; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const speed = (60 + Math.random() * 210) * speedScale;
+        this.particles.push({
+          x,
+          y,
+          vx: Math.cos(ang) * speed,
+          vy: Math.sin(ang) * speed - 30,
+          life: 0.45 + Math.random() * 0.55,
+          maxLife: 1.0,
+          size: 1.6 + Math.random() * 3.0,
+          color,
+        });
+        this.particles[this.particles.length - 1].maxLife = this.particles[this.particles.length - 1].life;
+      }
+    }
+
+    spawnRipple(x, y, color, maxRadius) {
+      this.ripples.push({
+        x,
+        y,
+        r: 12,
+        maxRadius,
+        color,
+        alpha: 0.85,
+      });
+    }
+
+    addFloater(x, y, text, color, size = 18) {
+      this.floaters.push({
+        x: clamp(x, 140, LOGICAL_WIDTH - 140),
+        y,
+        vy: -42,
+        life: 1.15,
+        maxLife: 1.15,
+        text,
+        color,
+        size,
+      });
+    }
+
+    pulseResonators(originX, strength) {
+      for (let i = 0; i < this.resonators.length; i++) {
+        const orb = this.resonators[i];
+        const dist = Math.abs(orb.x - originX);
+        const falloff = clamp(1 - dist / 640, 0.2, 1.0);
+        orb.pulse = Math.max(orb.pulse, strength * falloff);
+      }
+    }
+
+    // ----------------------------------------------------------------------
+    // 10. UPDATE LOOP
+    // ----------------------------------------------------------------------
+    loop(now) {
+      const rawDt = (now - this.lastFrameTime) / 1000;
+      this.lastFrameTime = now;
+      const dt = clamp(rawDt, 0.001, 0.05);
+
+      this.update(dt);
+      this.render();
+
+      this.rafId = requestAnimationFrame((t) => this.loop(t));
+    }
+
+    update(dt) {
+      this.time += dt;
+
+      // Ambient string shimmer on title screen
+      if (this.state === STATE.TITLE) {
+        this.string.ambientShimmer(dt, this.time);
+        this.targetBridgeRatio = 0.6667 + Math.sin(this.time * 0.42) * 0.14;
+        this.bridgeRatio = lerp(this.bridgeRatio, this.targetBridgeRatio, dt * 3.2);
+      }
+
+      // Smooth keyboard bridge control during active play
+      if (this.state === STATE.PLAYING || this.state === STATE.FREEPLAY) {
+        const fine = this.keys.ShiftLeft || this.keys.ShiftRight;
+        const speed = fine ? 0.14 : 0.46;
+        if (this.keys.ArrowLeft || this.keys.KeyA) {
+          this.setTargetBridgeRatio(this.targetBridgeRatio - speed * dt);
+        }
+        if (this.keys.ArrowRight || this.keys.KeyD) {
+          this.setTargetBridgeRatio(this.targetBridgeRatio + speed * dt);
+        }
+
+        this.bridgeRatio = lerp(this.bridgeRatio, this.targetBridgeRatio, Math.min(1, dt * 22));
+
+        // Subtle tactile click when gliding across a true harmonic ratio
+        const nearest = findNearestHarmonic(this.bridgeRatio);
+        if (nearest.absCents <= 4) {
+          if (this.lastNearestId !== nearest.harmonic.id) {
+            this.lastNearestId = nearest.harmonic.id;
+            this.audio.tickBridge();
+          }
+        } else {
+          this.lastNearestId = null;
+        }
+      }
+
+      // Wave target timer
+      if (this.state === STATE.PLAYING) {
+        if (this.nextTargetDelay > 0) {
+          this.nextTargetDelay -= dt;
+          if (this.nextTargetDelay <= 0) {
+            this.nextTargetDelay = 0;
+            this.pickNextTarget(true);
+          }
+        } else {
+          this.targetTimer -= dt;
+          if (this.targetTimer <= 0) {
+            this.targetTimer = 0;
+            this.attempts++;
+            this.registerMiss("TIME OUT", ratioToX(this.targetHarmonic.ratio), 0.35, ratioToFreq(this.bridgeRatio));
+          }
+        }
+      }
+
+      // Update string physics
+      if (this.state !== STATE.PAUSED) {
+        this.string.update(dt);
+      }
+
+      // Screen shake & flash decay
+      this.screenShake = Math.max(0, this.screenShake - dt * 36);
+      this.flashAlpha = Math.max(0, this.flashAlpha - dt * 0.85);
+
+      // Update particles
+      for (let i = this.particles.length - 1; i >= 0; i--) {
+        const p = this.particles[i];
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vx *= Math.pow(0.25, dt);
+        p.vy *= Math.pow(0.35, dt);
+        p.vy += 45 * dt;
+        p.life -= dt;
+        if (p.life <= 0) {
+          this.particles.splice(i, 1);
+        }
+      }
+
+      // Update expanding ripples
+      for (let i = this.ripples.length - 1; i >= 0; i--) {
+        const r = this.ripples[i];
+        r.r += (r.maxRadius - r.r) * Math.min(1, dt * 4.8) + 28 * dt;
+        r.alpha = clamp(1 - r.r / r.maxRadius, 0, 1);
+        if (r.r >= r.maxRadius) {
+          this.ripples.splice(i, 1);
+        }
+      }
+
+      // Update floating feedback labels
+      for (let i = this.floaters.length - 1; i >= 0; i--) {
+        const f = this.floaters[i];
+        f.y += f.vy * dt;
+        f.vy *= Math.pow(0.5, dt);
+        f.life -= dt;
+        if (f.life <= 0) {
+          this.floaters.splice(i, 1);
+        }
+      }
+
+      // Update resonators
+      for (let i = 0; i < this.resonators.length; i++) {
+        const orb = this.resonators[i];
+        orb.pulse = Math.max(0, orb.pulse - dt * 1.6);
+      }
+    }
+
+    // ----------------------------------------------------------------------
+    // 11. RENDERING PIPELINE
+    // ----------------------------------------------------------------------
+    render() {
+      const ctx = this.ctx;
+      this.buttons = [];
+
+      ctx.save();
+
+      // Subtle screen shake on dissonant miss
+      if (this.screenShake > 0.2) {
+        const sx = (Math.random() - 0.5) * this.screenShake;
+        const sy = (Math.random() - 0.5) * this.screenShake * 0.65;
+        ctx.translate(sx, sy);
+      }
+
+      // 1. Cached soundboard background
+      ctx.drawImage(this.boardCanvas, 0, 0);
+
+      // 2. Reactive harmonic chamber resonators
+      this.drawResonators(ctx);
+
+      // 3. Expanding acoustic ripple rings
+      this.drawRipples(ctx);
+
+      // 4. Harmonic ruler ticks & target markers
+      this.drawHarmonicRuler(ctx);
+
+      // 5. Active target kinetic indicator ring above the string
+      if (this.state === STATE.PLAYING && this.nextTargetDelay <= 0) {
+        this.drawTargetIndicator(ctx);
+      }
+
+      // 6. Monochord Nut, Fixed Bridge, String & Movable Bridge
+      this.drawStringAndHardware(ctx);
+
+      // 7. Sparks & particles
+      this.drawParticles(ctx);
+
+      // 8. Floating score/feedback labels
+      this.drawFloaters(ctx);
+
+      // 9. Screen resonance flash
+      if (this.flashAlpha > 0.005) {
+        ctx.fillStyle = this.flashColor;
+        ctx.globalAlpha = this.flashAlpha;
+        ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+        ctx.globalAlpha = 1;
+      }
+
+      ctx.restore();
+
+      // 10. Crisp HUD & screen overlays (never shaken)
+      this.drawHUD(ctx);
+
+      if (this.state === STATE.TITLE) {
+        this.drawTitleOverlay(ctx);
+      } else if (this.state === STATE.PAUSED) {
+        this.drawPauseOverlay(ctx);
+      } else if (this.state === STATE.GAMEOVER) {
+        this.drawGameOverOverlay(ctx);
+      }
+    }
+
+    drawResonators(ctx) {
+      const energy = this.string.energy();
+      ctx.save();
+      // Subtle harmonic connecting filament
+      ctx.beginPath();
+      for (let i = 0; i < this.resonators.length; i++) {
+        const o = this.resonators[i];
+        const y = o.baseY + Math.sin(this.time * 1.4 + o.phase) * (6 + energy * 14);
+        if (i === 0) ctx.moveTo(o.x, y);
+        else ctx.lineTo(o.x, y);
+      }
+      ctx.strokeStyle = `rgba(217, 167, 90, ${0.08 + energy * 0.22})`;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      for (let i = 0; i < this.resonators.length; i++) {
+        const o = this.resonators[i];
+        const y = o.baseY + Math.sin(this.time * 1.4 + o.phase) * (6 + energy * 14);
+        const r = o.radius + o.pulse * 8 + energy * 3.5;
+
+        const g = ctx.createRadialGradient(o.x, y, 1, o.x, y, r * 2.6);
+        g.addColorStop(0, o.pulse > 0.2 ? "rgba(244, 211, 140, 0.55)" : "rgba(59, 232, 208, 0.22)");
+        g.addColorStop(1, "rgba(0, 0, 0, 0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(o.x, y, r * 2.6, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(o.x, y, r * 0.48, 0, Math.PI * 2);
+        ctx.fillStyle = o.pulse > 0.25 ? PALETTE.brassLight : o.color;
+        ctx.globalAlpha = 0.28 + o.pulse * 0.65 + energy * 0.2;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      ctx.restore();
+    }
+
+    drawRipples(ctx) {
+      ctx.save();
+      for (let i = 0; i < this.ripples.length; i++) {
+        const rp = this.ripples[i];
+        ctx.beginPath();
+        ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
+        ctx.strokeStyle = rp.color;
+        ctx.globalAlpha = rp.alpha * 0.55;
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    drawHarmonicRuler(ctx) {
+      const trackY = 478;
+      const trackCenterY = trackY + 28;
+      const maxVisibleTier = this.state === STATE.FREEPLAY ? 3 :
+        this.state === STATE.PLAYING ? (this.wave >= 4 ? 3 : this.wave >= 2 ? 2 : 1) : 2;
+
+      ctx.save();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      for (let i = 0; i < HARMONICS.length; i++) {
+        const h = HARMONICS[i];
+        if (h.ratio < STRING_CONFIG.minRatio || h.ratio > STRING_CONFIG.maxRatio) continue;
+        const x = ratioToX(h.ratio);
+        const isTarget = this.state === STATE.PLAYING && this.nextTargetDelay <= 0 && this.targetHarmonic.id === h.id;
+        const isMinor = h.tier > maxVisibleTier;
+
+        // Vertical guide line subtly across soundboard
+        ctx.beginPath();
+        ctx.moveTo(x, STRING_CONFIG.y - 36);
+        ctx.lineTo(x, trackY);
+        ctx.strokeStyle = isTarget ? "rgba(59, 232, 208, 0.45)" :
+          isMinor ? "rgba(255,255,255,0.03)" : "rgba(217, 167, 90, 0.14)";
+        ctx.lineWidth = isTarget ? 2 : 1;
+        ctx.stroke();
+
+        // Ruler notch marker
+        ctx.beginPath();
+        ctx.moveTo(x, trackY + 2);
+        ctx.lineTo(x, trackY + (isTarget ? 26 : 16));
+        ctx.strokeStyle = isTarget ? PALETTE.teal : isMinor ? "rgba(255,255,255,0.12)" : PALETTE.brassMid;
+        ctx.lineWidth = isTarget ? 2.5 : 1.4;
+        ctx.stroke();
+
+        // Ratio label
+        if (!isMinor || isTarget) {
+          ctx.font = isTarget ? "bold 14px ui-monospace, Consolas, monospace" : "12px ui-monospace, Consolas, monospace";
+          ctx.fillStyle = isTarget ? PALETTE.teal : PALETTE.ivoryMuted;
+          ctx.fillText(h.label, x, trackCenterY + 5);
+
+          ctx.font = "10px 'Segoe UI', system-ui, sans-serif";
+          ctx.fillStyle = isTarget ? PALETTE.ivory : PALETTE.ivoryDim;
+          ctx.fillText(h.note, x, trackCenterY + 19);
+        }
+      }
+
+      // Highlighted target zone band on the ruler matching exact musical cents tolerance
+      if (this.state === STATE.PLAYING && this.nextTargetDelay <= 0) {
+        const targetRatio = this.targetHarmonic.ratio;
+        const goodTol = Math.max(22, 34 - (this.wave - 1) * 1.6);
+        const perfectTol = Math.max(9, 15 - (this.wave - 1) * 0.8);
+
+        const gLeft = ratioToX(clamp(targetRatio * Math.pow(2, -goodTol / 1200), STRING_CONFIG.minRatio, STRING_CONFIG.maxRatio));
+        const gRight = ratioToX(clamp(targetRatio * Math.pow(2, goodTol / 1200), STRING_CONFIG.minRatio, STRING_CONFIG.maxRatio));
+        drawRoundedRect(ctx, gLeft, trackY + 2, Math.max(8, gRight - gLeft), 52, 6);
+        ctx.fillStyle = "rgba(59, 232, 208, 0.14)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(59, 232, 208, 0.58)";
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        const pLeft = ratioToX(clamp(targetRatio * Math.pow(2, -perfectTol / 1200), STRING_CONFIG.minRatio, STRING_CONFIG.maxRatio));
+        const pRight = ratioToX(clamp(targetRatio * Math.pow(2, perfectTol / 1200), STRING_CONFIG.minRatio, STRING_CONFIG.maxRatio));
+        drawRoundedRect(ctx, pLeft, trackY + 2, Math.max(4, pRight - pLeft), 52, 4);
+        ctx.fillStyle = "rgba(244, 211, 140, 0.16)";
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+
+    drawTargetIndicator(ctx) {
+      const tx = ratioToX(this.targetHarmonic.ratio);
+      const ty = STRING_CONFIG.y;
+      const frac = clamp(this.targetTimer / this.targetDuration, 0, 1);
+      const bx = ratioToX(this.bridgeRatio);
+      const cents = Math.abs(centsBetween(ratioToFreq(this.bridgeRatio), ratioToFreq(this.targetHarmonic.ratio)));
+      const aligned = cents <= Math.max(9, 15 - (this.wave - 1) * 0.8);
+      const close = cents <= Math.max(22, 34 - (this.wave - 1) * 1.6);
+      const color = aligned ? PALETTE.brassLight : close ? PALETTE.teal : frac < 0.28 ? PALETTE.crimson : PALETTE.teal;
+
+      ctx.save();
+
+      // Contracting kinetic beat ring centered on the target bridge stop
+      const ringRadius = 18 + frac * 54;
+      ctx.beginPath();
+      ctx.arc(tx, ty, ringRadius, 0, Math.PI * 2);
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.26 + (1 - frac) * 0.5;
+      ctx.lineWidth = aligned ? 2.6 : 1.8;
+      ctx.stroke();
+
+      // Timer arc directly around the target beacon
+      const beaconY = 330;
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.arc(tx, beaconY, 20, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(tx, beaconY, 16, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(12, 16, 22, 0.86)";
+      ctx.fill();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "bold 11px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = color;
+      ctx.fillText(this.targetHarmonic.label, tx, beaconY);
+
+      // Subtle guide chevron showing direction to move bridge when off target
+      if (Math.abs(bx - tx) > 22) {
+        const dir = tx > bx ? 1 : -1;
+        const midX = bx + dir * 28;
+        ctx.beginPath();
+        ctx.moveTo(midX, ty - 42);
+        ctx.lineTo(midX + dir * 9, ty - 36);
+        ctx.lineTo(midX, ty - 30);
+        ctx.strokeStyle = "rgba(59, 232, 208, 0.72)";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      // Target readout badge centered cleanly above deck
+      const badgeW = 296;
+      const badgeH = 54;
+      const badgeX = LOGICAL_WIDTH / 2 - badgeW / 2;
+      const badgeY = 92;
+      drawRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 10);
+      ctx.fillStyle = "rgba(14, 18, 25, 0.88)";
+      ctx.fill();
+      ctx.strokeStyle = aligned ? "rgba(244, 211, 140, 0.75)" : "rgba(59, 232, 208, 0.4)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.font = "11px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = PALETTE.ivoryMuted;
+      ctx.fillText("TARGET HARMONIC", LOGICAL_WIDTH / 2, badgeY + 17);
+
+      ctx.font = "bold 18px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = aligned ? PALETTE.brassLight : PALETTE.ivory;
+      const targetHz = Math.round(ratioToFreq(this.targetHarmonic.ratio));
+      ctx.fillText(`${this.targetHarmonic.label}  •  ${this.targetHarmonic.note}  (${targetHz} Hz)`, LOGICAL_WIDTH / 2, badgeY + 37);
+
+      ctx.restore();
+    }
+
+    drawStringAndHardware(ctx) {
+      const xL = STRING_CONFIG.xLeft;
+      const xR = STRING_CONFIG.xRight;
+      const y = STRING_CONFIG.y;
+      const bx = ratioToX(this.bridgeRatio);
+
+      // 1. Muted right-hand string segment (Bridge -> Fixed End)
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(bx, y);
+      ctx.lineTo(xR, y);
+      ctx.strokeStyle = PALETTE.stringMuted;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      // 2. Soft harmonic ghost envelope behind the vibrating string
+      const activeLen = bx - xL;
+      const steps = 110;
+      const envEnergy = this.string.energy();
+      if (envEnergy > 0.015) {
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const u = i / steps;
+          const px = xL + u * activeLen;
+          const amp = envEnergy * 24 * Math.sin(Math.PI * u);
+          if (i === 0) ctx.moveTo(px, y - amp);
+          else ctx.lineTo(px, y - amp);
+        }
+        for (let i = steps; i >= 0; i--) {
+          const u = i / steps;
+          const px = xL + u * activeLen;
+          const amp = envEnergy * 24 * Math.sin(Math.PI * u);
+          ctx.lineTo(px, y + amp);
+        }
+        ctx.closePath();
+        ctx.fillStyle = this.string.glowColor;
+        ctx.globalAlpha = 0.09 * envEnergy;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+
+      // 3. Standing wave shadow on soundboard
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const px = xL + u * activeLen;
+        const py = y + 26 + this.string.displacementAt(u) * 0.45;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.35)";
+      ctx.lineWidth = 5;
+      ctx.stroke();
+
+      // 4. Active vibrating string (glow pass + crisp wound-core pass)
+      if (this.string.glow > 0.02) {
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const u = i / steps;
+          const px = xL + u * activeLen;
+          const py = y + this.string.displacementAt(u);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.strokeStyle = this.string.glowColor;
+        ctx.globalAlpha = clamp(this.string.glow * 0.55, 0, 0.65);
+        ctx.lineWidth = 8.5;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const px = xL + u * activeLen;
+        const py = y + this.string.displacementAt(u);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.strokeStyle = this.string.glow > 0.25 ? this.string.glowColor : PALETTE.stringIdle;
+      ctx.lineWidth = 3.0;
+      ctx.stroke();
+
+      // 5. Left fixed Nut & Right fixed Bridge tuning block
+      this.drawFixedPost(ctx, xL, y, "NUT");
+      this.drawFixedPost(ctx, xR, y, "PIN");
+
+      // 6. Active sounding length bracket above the string
+      ctx.strokeStyle = "rgba(244, 211, 140, 0.28)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(xL, y - 58);
+      ctx.lineTo(xL, y - 66);
+      ctx.lineTo(bx, y - 66);
+      ctx.lineTo(bx, y - 58);
+      ctx.stroke();
+
+      // 7. Movable Brass Bridge (fret slider)
+      const bridgeAligned = this.state === STATE.PLAYING && this.nextTargetDelay <= 0 &&
+        Math.abs(centsBetween(ratioToFreq(this.bridgeRatio), ratioToFreq(this.targetHarmonic.ratio))) <=
+        Math.max(9, 15 - (this.wave - 1) * 0.8);
+
+      const bridgeColor = bridgeAligned ? PALETTE.teal : PALETTE.brassLight;
+      const bGrad = ctx.createLinearGradient(bx - 12, y - 34, bx + 12, y + 64);
+      bGrad.addColorStop(0, PALETTE.brassLight);
+      bGrad.addColorStop(0.5, PALETTE.brassMid);
+      bGrad.addColorStop(1, PALETTE.brassDark);
+
+      // Bridge shadow
+      ctx.fillStyle = "rgba(0,0,0,0.45)";
+      drawRoundedRect(ctx, bx - 9, y - 24, 22, 92, 6);
+      ctx.fill();
+
+      // Bridge apex triangle contacting the string
+      ctx.beginPath();
+      ctx.moveTo(bx, y - 3);
+      ctx.lineTo(bx - 12, y + 28);
+      ctx.lineTo(bx + 12, y + 28);
+      ctx.closePath();
+      ctx.fillStyle = bGrad;
+      ctx.fill();
+      ctx.strokeStyle = bridgeColor;
+      ctx.lineWidth = bridgeAligned ? 2.0 : 1.2;
+      ctx.stroke();
+
+      // Bridge sled riding along the calibrated ruler track
+      drawRoundedRect(ctx, bx - 15, y + 28, 30, 36, 6);
+      ctx.fillStyle = bGrad;
+      ctx.fill();
+      ctx.strokeStyle = bridgeColor;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Center precision hairline indicator
+      ctx.beginPath();
+      ctx.moveTo(bx, y - 26);
+      ctx.lineTo(bx, y + 62);
+      ctx.strokeStyle = bridgeColor;
+      ctx.globalAlpha = bridgeAligned ? 0.95 : 0.6;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+
+      // Live diamond reticle at contact point
+      ctx.save();
+      ctx.translate(bx, y);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = bridgeAligned ? PALETTE.teal : PALETTE.ivory;
+      ctx.fillRect(-4, -4, 8, 8);
+      ctx.restore();
+
+      // Small pitch readout pill beneath the bridge sled
+      const freq = ratioToFreq(this.bridgeRatio);
+      const nearest = findNearestHarmonic(this.bridgeRatio);
+      const pillW = 86;
+      drawRoundedRect(ctx, bx - pillW / 2, y + 126, pillW, 24, 12);
+      ctx.fillStyle = "rgba(12, 16, 22, 0.9)";
+      ctx.fill();
+      ctx.strokeStyle = nearest.absCents <= 8 ? PALETTE.teal : "rgba(217, 167, 90, 0.45)";
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      ctx.font = "bold 11px ui-monospace, Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = nearest.absCents <= 8 ? PALETTE.teal : PALETTE.brassLight;
+      ctx.fillText(`${freq.toFixed(1)} Hz`, bx, y + 138);
+
+      ctx.restore();
+    }
+
+    drawFixedPost(ctx, x, y, label) {
+      const grad = ctx.createLinearGradient(x - 14, y - 34, x + 14, y + 34);
+      grad.addColorStop(0, PALETTE.brassLight);
+      grad.addColorStop(0.45, PALETTE.brassMid);
+      grad.addColorStop(1, PALETTE.brassDark);
+
+      drawRoundedRect(ctx, x - 11, y - 34, 22, 68, 5);
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,0.28)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Winding peg dot
+      ctx.beginPath();
+      ctx.arc(x, y, 5.2, 0, Math.PI * 2);
+      ctx.fillStyle = "#141820";
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.brassLight;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      ctx.font = "bold 9px ui-monospace, Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.fillStyle = PALETTE.ivoryDim;
+      ctx.fillText(label, x, y + 48);
+    }
+
+    drawParticles(ctx) {
+      ctx.save();
+      for (let i = 0; i < this.particles.length; i++) {
+        const p = this.particles[i];
+        const a = clamp(p.life / p.maxLife, 0, 1);
+        ctx.globalAlpha = a;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * (0.4 + 0.6 * a), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    drawFloaters(ctx) {
+      ctx.save();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (let i = 0; i < this.floaters.length; i++) {
+        const f = this.floaters[i];
+        const a = clamp(f.life / f.maxLife, 0, 1);
+        ctx.globalAlpha = a;
+        ctx.font = `bold ${f.size}px ui-monospace, Consolas, monospace`;
+        ctx.fillStyle = "rgba(0,0,0,0.65)";
+        ctx.fillText(f.text, f.x + 1, f.y + 1);
+        ctx.fillStyle = f.color;
+        ctx.fillText(f.text, f.x, f.y);
+      }
+      ctx.restore();
+    }
+
+    // ----------------------------------------------------------------------
+    // 12. HUD & OVERLAYS
+    // ----------------------------------------------------------------------
+    drawHUD(ctx) {
+      ctx.save();
+
+      // Top instrument bar
+      ctx.fillStyle = "rgba(10, 13, 18, 0.72)";
+      ctx.fillRect(0, 0, LOGICAL_WIDTH, 68);
+      ctx.strokeStyle = "rgba(217, 167, 90, 0.22)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, 68);
+      ctx.lineTo(LOGICAL_WIDTH, 68);
+      ctx.stroke();
+
+      // Left title mark
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.font = "bold 17px Georgia, 'Palatino Linotype', serif";
+      ctx.fillStyle = PALETTE.brassLight;
+      ctx.fillText("KINETIC MONOCHORD", 28, 28);
+      ctx.font = "11px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = PALETTE.ivoryDim;
+      ctx.fillText("PHASE 1  •  1280×720  •  A3 = 220 Hz", 28, 49);
+
+      if (this.state === STATE.PLAYING || this.state === STATE.PAUSED || this.state === STATE.FREEPLAY) {
+        const nearest = findNearestHarmonic(this.bridgeRatio);
+        const freq = ratioToFreq(this.bridgeRatio);
+
+        // Center live tuner strip
+        ctx.textAlign = "center";
+        if (this.state === STATE.FREEPLAY) {
+          ctx.font = "11px ui-monospace, Consolas, monospace";
+          ctx.fillStyle = PALETTE.teal;
+          ctx.fillText("FREE-PLAY ACOUSTIC LAB", LOGICAL_WIDTH / 2, 22);
+          ctx.font = "bold 15px ui-monospace, Consolas, monospace";
+          ctx.fillStyle = PALETTE.ivory;
+          ctx.fillText(
+            `${nearest.harmonic.label} (${nearest.harmonic.interval})  •  ${nearest.harmonic.note}  •  ${freq.toFixed(1)} Hz  ${formatSignedCents(nearest.cents)}`,
+            LOGICAL_WIDTH / 2, 46
+          );
+        } else {
+          // Playing stats centered
+          this.drawHudStat(ctx, 430, "SCORE", this.score.toLocaleString(), PALETTE.brassLight);
+          this.drawHudStat(ctx, 560, "WAVE", String(this.wave), PALETTE.ivory);
+          const mult = Math.min(8, 1 + Math.floor(this.combo / 3));
+          this.drawHudStat(ctx, 675, "COMBO", this.combo > 0 ? `${this.combo}  (×${mult})` : "—", this.combo >= 3 ? PALETTE.teal : PALETTE.ivory);
+          const acc = this.attempts > 0 ? Math.round((this.hits / this.attempts) * 100) : 100;
+          this.drawHudStat(ctx, 810, "ACCURACY", `${acc}%`, PALETTE.ivory);
+
+          // Integrity pips (right-center)
+          const pipStartX = 918;
+          ctx.font = "10px ui-monospace, Consolas, monospace";
+          ctx.fillStyle = PALETTE.ivoryDim;
+          ctx.textAlign = "center";
+          ctx.fillText("RESONANCE", pipStartX + 48, 21);
+          for (let i = 0; i < this.maxIntegrity; i++) {
+            const px = pipStartX + i * 24;
+            const py = 44;
+            ctx.beginPath();
+            ctx.arc(px, py, 7, 0, Math.PI * 2);
+            if (i < this.integrity) {
+              ctx.fillStyle = this.integrity === 1 ? PALETTE.crimson : PALETTE.teal;
+              ctx.fill();
+            } else {
+              ctx.strokeStyle = "rgba(255,255,255,0.22)";
+              ctx.lineWidth = 1.5;
+              ctx.stroke();
+            }
+          }
+        }
+      }
+
+      // Right-hand compact utility buttons (Mute, Pause/Menu)
+      this.drawCanvasButton(ctx, {
+        id: "mute",
+        x: LOGICAL_WIDTH - 166,
+        y: 17,
+        w: 72,
+        h: 34,
+        label: this.audio.muted ? "MUTE" : "SFX ON",
+        variant: this.audio.muted ? "muted" : "ghost",
+        onClick: () => this.audio.toggleMute(),
+      });
+
+      if (this.state === STATE.PLAYING || this.state === STATE.FREEPLAY) {
+        this.drawCanvasButton(ctx, {
+          id: "pause",
+          x: LOGICAL_WIDTH - 86,
+          y: 17,
+          w: 62,
+          h: 34,
+          label: "PAUSE",
+          variant: "ghost",
+          onClick: () => {
+            this.state = STATE.PAUSED;
+          },
+        });
+      }
+
+      // Bottom subtle control guide bar
+      ctx.fillStyle = "rgba(10, 13, 18, 0.72)";
+      ctx.fillRect(0, LOGICAL_HEIGHT - 44, LOGICAL_WIDTH, 44);
+      ctx.strokeStyle = "rgba(217, 167, 90, 0.16)";
+      ctx.beginPath();
+      ctx.moveTo(0, LOGICAL_HEIGHT - 44);
+      ctx.lineTo(LOGICAL_WIDTH, LOGICAL_HEIGHT - 44);
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "12px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = PALETTE.ivoryMuted;
+      ctx.fillText(
+        "DRAG BRIDGE / A·D (SHIFT FINE) / 1–9 RATIOS   •   CLICK STRING / SPACE TO PLUCK   •   M MUTE   •   P PAUSE",
+        LOGICAL_WIDTH / 2,
+        LOGICAL_HEIGHT - 22
+      );
+
+      ctx.restore();
+    }
+
+    drawHudStat(ctx, cx, label, value, color) {
+      ctx.textAlign = "center";
+      ctx.font = "10px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = PALETTE.ivoryDim;
+      ctx.fillText(label, cx, 21);
+      ctx.font = "bold 17px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = color;
+      ctx.fillText(value, cx, 45);
+    }
+
+    drawCanvasButton(ctx, opts) {
+      const hovered = this.hoveredButtonId === opts.id;
+      this.buttons.push(opts);
+
+      drawRoundedRect(ctx, opts.x, opts.y, opts.w, opts.h, 8);
+      if (opts.variant === "primary") {
+        const g = ctx.createLinearGradient(opts.x, opts.y, opts.x, opts.y + opts.h);
+        g.addColorStop(0, hovered ? "#fae0a4" : PALETTE.brassLight);
+        g.addColorStop(1, hovered ? "#d9a75a" : PALETTE.brassMid);
+        ctx.fillStyle = g;
+        ctx.fill();
+        ctx.strokeStyle = "#fff1cf";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.fillStyle = "#16120a";
+      } else if (opts.variant === "secondary") {
+        ctx.fillStyle = hovered ? "rgba(59, 232, 208, 0.2)" : "rgba(59, 232, 208, 0.08)";
+        ctx.fill();
+        ctx.strokeStyle = hovered ? PALETTE.teal : "rgba(59, 232, 208, 0.55)";
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.fillStyle = PALETTE.teal;
+      } else if (opts.variant === "muted") {
+        ctx.fillStyle = hovered ? "rgba(255, 102, 102, 0.2)" : "rgba(255, 102, 102, 0.08)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255, 102, 102, 0.5)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = PALETTE.crimson;
+      } else {
+        ctx.fillStyle = hovered ? "rgba(244, 211, 140, 0.16)" : "rgba(255, 255, 255, 0.04)";
+        ctx.fill();
+        ctx.strokeStyle = hovered ? "rgba(244, 211, 140, 0.65)" : "rgba(217, 167, 90, 0.3)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = PALETTE.ivory;
+      }
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = opts.font || "bold 12px ui-monospace, Consolas, monospace";
+      ctx.fillText(opts.label, opts.x + opts.w / 2, opts.y + opts.h / 2 + 0.5);
+    }
+
+    drawTitleOverlay(ctx) {
+      ctx.save();
+      ctx.fillStyle = "rgba(8, 11, 16, 0.42)";
+      ctx.fillRect(0, 68, LOGICAL_WIDTH, LOGICAL_HEIGHT - 112);
+
+      // Elegant floating central panel above the live shimmering string
+      const pw = 620;
+      const ph = 204;
+      const px = (LOGICAL_WIDTH - pw) / 2;
+      const py = 92;
+      drawRoundedRect(ctx, px, py, pw, ph, 14);
+      ctx.fillStyle = "rgba(13, 17, 24, 0.88)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(217, 167, 90, 0.42)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "12px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = PALETTE.teal;
+      ctx.fillText("PHASE 1  •  ACOUSTIC RESONANCE INSTRUMENT", LOGICAL_WIDTH / 2, py + 30);
+
+      ctx.font = "bold 44px Georgia, 'Palatino Linotype', serif";
+      ctx.fillStyle = PALETTE.brassLight;
+      ctx.fillText("KINETIC MONOCHORD", LOGICAL_WIDTH / 2, py + 76);
+
+      ctx.font = "15px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillStyle = PALETTE.ivoryMuted;
+      ctx.fillText("Slide the brass bridge to harmonic ratios. Pluck the string before the pulse closes.", LOGICAL_WIDTH / 2, py + 116);
+
+      this.drawCanvasButton(ctx, {
+        id: "play",
+        x: LOGICAL_WIDTH / 2 - 196,
+        y: py + 142,
+        w: 184,
+        h: 44,
+        label: "PLAY",
+        variant: "primary",
+        font: "bold 15px ui-monospace, Consolas, monospace",
+        onClick: () => this.startPlayMode(),
+      });
+
+      this.drawCanvasButton(ctx, {
+        id: "freeplay",
+        x: LOGICAL_WIDTH / 2 + 12,
+        y: py + 142,
+        w: 184,
+        h: 44,
+        label: "FREE PLAY",
+        variant: "secondary",
+        font: "bold 14px ui-monospace, Consolas, monospace",
+        onClick: () => this.startFreePlay(),
+      });
+
+      if (this.bestScore > 0) {
+        ctx.font = "12px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = PALETTE.brassMid;
+        ctx.fillText(`BEST SCORE: ${this.bestScore.toLocaleString()}`, LOGICAL_WIDTH / 2, py + ph + 18);
+      }
+
+      ctx.restore();
+    }
+
+    drawPauseOverlay(ctx) {
+      ctx.save();
+      ctx.fillStyle = "rgba(8, 11, 16, 0.62)";
+      ctx.fillRect(0, 68, LOGICAL_WIDTH, LOGICAL_HEIGHT - 112);
+
+      const pw = 380;
+      const ph = 248;
+      const px = (LOGICAL_WIDTH - pw) / 2;
+      const py = (LOGICAL_HEIGHT - ph) / 2;
+      drawRoundedRect(ctx, px, py, pw, ph, 14);
+      ctx.fillStyle = "rgba(15, 19, 27, 0.94)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(217, 167, 90, 0.45)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "bold 28px Georgia, 'Palatino Linotype', serif";
+      ctx.fillStyle = PALETTE.brassLight;
+      ctx.fillText("PAUSED", LOGICAL_WIDTH / 2, py + 48);
+
+      this.drawCanvasButton(ctx, {
+        id: "resume",
+        x: px + 50,
+        y: py + 90,
+        w: pw - 100,
+        h: 40,
+        label: "RESUME",
+        variant: "primary",
+        onClick: () => {
+          this.state = this.prevPlayState || STATE.PLAYING;
+        },
+      });
+
+      this.drawCanvasButton(ctx, {
+        id: "restart",
+        x: px + 50,
+        y: py + 140,
+        w: pw - 100,
+        h: 40,
+        label: "RESTART",
+        variant: "secondary",
+        onClick: () => this.startPlayMode(),
+      });
+
+      this.drawCanvasButton(ctx, {
+        id: "menu",
+        x: px + 50,
+        y: py + 190,
+        w: pw - 100,
+        h: 38,
+        label: "MAIN MENU",
+        variant: "ghost",
+        onClick: () => this.returnToTitle(),
+      });
+
+      ctx.restore();
+    }
+
+    drawGameOverOverlay(ctx) {
+      ctx.save();
+      ctx.fillStyle = "rgba(8, 11, 16, 0.68)";
+      ctx.fillRect(0, 68, LOGICAL_WIDTH, LOGICAL_HEIGHT - 112);
+
+      const pw = 500;
+      const ph = 316;
+      const px = (LOGICAL_WIDTH - pw) / 2;
+      const py = (LOGICAL_HEIGHT - ph) / 2;
+      drawRoundedRect(ctx, px, py, pw, ph, 14);
+      ctx.fillStyle = "rgba(15, 19, 27, 0.95)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(217, 167, 90, 0.45)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "11px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = PALETTE.crimson;
+      ctx.fillText("STRING RESONANCE LOST", LOGICAL_WIDTH / 2, py + 34);
+
+      ctx.font = "bold 32px Georgia, 'Palatino Linotype', serif";
+      ctx.fillStyle = PALETTE.brassLight;
+      ctx.fillText("SESSION COMPLETE", LOGICAL_WIDTH / 2, py + 68);
+
+      const acc = this.attempts > 0 ? Math.round((this.hits / this.attempts) * 100) : 0;
+      const stats = [
+        ["FINAL SCORE", this.score.toLocaleString(), PALETTE.brassLight],
+        ["BEST SCORE", this.bestScore.toLocaleString(), PALETTE.teal],
+        ["WAVE REACHED", String(this.wave), PALETTE.ivory],
+        ["MAX COMBO", `${this.maxCombo}`, PALETTE.ivory],
+        ["PERFECT HITS", String(this.perfects), PALETTE.brassLight],
+        ["ACCURACY", `${acc}%`, PALETTE.ivory],
+      ];
+
+      for (let i = 0; i < stats.length; i++) {
+        const col = i % 3;
+        const row = Math.floor(i / 3);
+        const sx = px + 88 + col * 162;
+        const sy = py + 124 + row * 60;
+        ctx.font = "10px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = PALETTE.ivoryDim;
+        ctx.fillText(stats[i][0], sx, sy - 10);
+        ctx.font = "bold 20px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = stats[i][2];
+        ctx.fillText(stats[i][1], sx, sy + 12);
+      }
+
+      this.drawCanvasButton(ctx, {
+        id: "playAgain",
+        x: px + 44,
+        y: py + 242,
+        w: 196,
+        h: 44,
+        label: "PLAY AGAIN",
+        variant: "primary",
+        font: "bold 14px ui-monospace, Consolas, monospace",
+        onClick: () => this.startPlayMode(),
+      });
+
+      this.drawCanvasButton(ctx, {
+        id: "goTitle",
+        x: px + 260,
+        y: py + 242,
+        w: 196,
+        h: 44,
+        label: "MAIN MENU",
+        variant: "ghost",
+        font: "bold 14px ui-monospace, Consolas, monospace",
+        onClick: () => this.returnToTitle(),
+      });
+
+      ctx.restore();
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // 13. BOOTSTRAP
+  // ------------------------------------------------------------------------
+  window.addEventListener("DOMContentLoaded", () => {
+    const canvas = document.getElementById("gameCanvas");
+    if (!canvas) return;
+    window.kineticMonochord = new KineticMonochordGame(canvas);
+  });
+})();
