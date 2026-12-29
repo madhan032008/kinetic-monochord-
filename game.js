@@ -1301,6 +1301,308 @@
     }
   }
 
+  /**
+   * Solid & one-way mechanical platforms aligned to the kinetic sculpture.
+   */
+  const PLATFORMS = [
+    { x: 0,    y: 676, w: 1280, h: 44, kind: "ground" },   // Main ground catwalk (above HUD bar)
+    { x: 108,  y: 570, w: 1064, h: 16, kind: "truss" },    // Lower cantilevered truss deck
+    { x: 0,    y: 560, w: 132,  h: 18, kind: "catwalk" },  // Left turbine catwalk
+    { x: 1148, y: 560, w: 132,  h: 18, kind: "catwalk" },  // Right turbine catwalk
+    { x: 24,   y: 468, w: 112,  h: 14, kind: "step" },     // Left mid-tower step
+    { x: 1144, y: 468, w: 112,  h: 14, kind: "step" },     // Right mid-tower step
+    { x: 68,   y: 306, w: 1144, h: 16, kind: "deck" },     // Upper monochord soundboard deck
+  ];
+
+  /**
+   * PlayerCharacter — playable 2D brass-and-ivory wind-up automaton with
+   * walking, jumping, gravity, coyote time, jump buffering, swept platform
+   * collision, and responsive keyboard + mouse target movement.
+   */
+  class PlayerCharacter {
+    constructor(x, y) {
+      this.w = 26;
+      this.h = 42;
+      this.x = x;
+      this.y = y;
+      this.vx = 0;
+      this.vy = 0;
+
+      // Physics tuning
+      this.gravity = 1480;
+      this.maxFallSpeed = 920;
+      this.moveSpeed = 310;
+      this.groundAccel = 2600;
+      this.airAccel = 1650;
+      this.groundFriction = 2200;
+      this.jumpVelocity = -590;
+
+      // Ground detection & feel helpers
+      this.grounded = false;
+      this.coyoteTimer = 0;
+      this.coyoteDuration = 0.11;
+      this.jumpBufferTimer = 0;
+      this.jumpBufferDuration = 0.12;
+      this.dropThroughTimer = 0;
+
+      // Mouse movement target (optional click-to-move)
+      this.targetX = null;
+
+      // Animation state
+      this.facing = 1;
+      this.walkCycle = 0;
+      this.scaleX = 1;
+      this.scaleY = 1;
+      this.scarfPoints = [
+        { x: x, y: y - 28 },
+        { x: x - 10, y: y - 26 },
+        { x: x - 20, y: y - 22 },
+      ];
+    }
+
+    reset(x = 240, y = 570) {
+      this.x = x;
+      this.y = y;
+      this.vx = 0;
+      this.vy = 0;
+      this.grounded = false;
+      this.coyoteTimer = 0;
+      this.jumpBufferTimer = 0;
+      this.targetX = null;
+      this.scaleX = 1;
+      this.scaleY = 1;
+    }
+
+    requestJump() {
+      this.jumpBufferTimer = this.jumpBufferDuration;
+    }
+
+    setMouseTarget(x, y) {
+      this.targetX = clamp(x, 20, LOGICAL_WIDTH - 20);
+      // Clicking notably above the character triggers a responsive jump toward it
+      if (y < this.y - this.h - 24) {
+        this.requestJump();
+      }
+    }
+
+    clearMouseTarget() {
+      this.targetX = null;
+    }
+
+    update(dt, inputDir, wantDrop, platforms, onLand) {
+      // Timers
+      this.coyoteTimer = this.grounded ? this.coyoteDuration : Math.max(0, this.coyoteTimer - dt);
+      this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
+      this.dropThroughTimer = Math.max(0, this.dropThroughTimer - dt);
+
+      // Keyboard overrides mouse walk target immediately
+      let moveDir = inputDir;
+      if (moveDir !== 0) {
+        this.targetX = null;
+      } else if (this.targetX !== null) {
+        const dx = this.targetX - this.x;
+        if (Math.abs(dx) > 10) {
+          moveDir = dx > 0 ? 1 : -1;
+        } else {
+          this.targetX = null;
+        }
+      }
+
+      if (moveDir !== 0) {
+        this.facing = moveDir;
+      }
+
+      // Drop down through one-way elevated platforms with Down/S
+      if (wantDrop && this.grounded && this.y < 670) {
+        this.dropThroughTimer = 0.22;
+        this.grounded = false;
+        this.y += 4;
+      }
+
+      // Horizontal acceleration & friction
+      const accel = this.grounded ? this.groundAccel : this.airAccel;
+      if (moveDir !== 0) {
+        this.vx = clamp(this.vx + moveDir * accel * dt, -this.moveSpeed, this.moveSpeed);
+      } else if (this.grounded) {
+        const decel = this.groundFriction * dt;
+        if (Math.abs(this.vx) <= decel) this.vx = 0;
+        else this.vx -= Math.sign(this.vx) * decel;
+      } else {
+        this.vx *= Math.pow(0.45, dt);
+      }
+
+      // Jump execution with coyote time & jump buffer
+      if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
+        this.vy = this.jumpVelocity;
+        this.grounded = false;
+        this.coyoteTimer = 0;
+        this.jumpBufferTimer = 0;
+        this.scaleX = 0.8;
+        this.scaleY = 1.24;
+      }
+
+      // Gravity
+      const prevY = this.y;
+      const wasGrounded = this.grounded;
+      this.vy = Math.min(this.maxFallSpeed, this.vy + this.gravity * dt);
+
+      // Integrate position
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+
+      // World horizontal bounds
+      const halfW = this.w / 2;
+      if (this.x < halfW + 4) {
+        this.x = halfW + 4;
+        this.vx = 0;
+      } else if (this.x > LOGICAL_WIDTH - halfW - 4) {
+        this.x = LOGICAL_WIDTH - halfW - 4;
+        this.vx = 0;
+      }
+
+      // Swept vertical platform collision (top-surface landing)
+      this.grounded = false;
+      if (this.vy >= 0) {
+        for (let i = 0; i < platforms.length; i++) {
+          const p = platforms[i];
+          if (p.kind !== "ground" && this.dropThroughTimer > 0) continue;
+
+          const withinX = this.x + halfW - 2 >= p.x && this.x - halfW + 2 <= p.x + p.w;
+          const crossedTop = prevY <= p.y + 10 && this.y >= p.y;
+
+          if (withinX && crossedTop) {
+            this.y = p.y;
+            const impactVy = this.vy;
+            this.vy = 0;
+            this.grounded = true;
+            if (!wasGrounded && impactVy > 160) {
+              this.scaleX = 1.22;
+              this.scaleY = 0.78;
+              if (typeof onLand === "function") {
+                onLand(this.x, this.y, impactVy);
+              }
+            }
+            break;
+          }
+        }
+      }
+
+      // Smooth squash-and-stretch recovery
+      this.scaleX = lerp(this.scaleX, 1, Math.min(1, dt * 14));
+      this.scaleY = lerp(this.scaleY, 1, Math.min(1, dt * 14));
+
+      // Walk cycle animation
+      if (this.grounded && Math.abs(this.vx) > 12) {
+        this.walkCycle += dt * (Math.abs(this.vx) * 0.045);
+      } else if (this.grounded) {
+        this.walkCycle = lerp(this.walkCycle, 0, Math.min(1, dt * 10));
+      }
+
+      // Trailing wind-reactive scarf chain
+      const anchorX = this.x - this.facing * 5;
+      const anchorY = this.y - this.h * 0.68;
+      this.scarfPoints[0].x = anchorX;
+      this.scarfPoints[0].y = anchorY;
+      for (let i = 1; i < this.scarfPoints.length; i++) {
+        const prev = this.scarfPoints[i - 1];
+        const curr = this.scarfPoints[i];
+        const targetX = prev.x - this.facing * 10 - this.vx * 0.015;
+        const targetY = prev.y + 3 + Math.sin(performance.now() * 0.008 + i) * 2.4;
+        curr.x = lerp(curr.x, targetX, Math.min(1, dt * 18));
+        curr.y = lerp(curr.y, targetY, Math.min(1, dt * 18));
+      }
+    }
+
+    render(ctx) {
+      ctx.save();
+
+      // Optional subtle mouse target marker on ground
+      if (this.targetX !== null) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(59, 232, 208, 0.45)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(this.targetX, this.y, 7, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Trailing teal resonance scarf
+      ctx.beginPath();
+      ctx.moveTo(this.scarfPoints[0].x, this.scarfPoints[0].y);
+      ctx.quadraticCurveTo(
+        this.scarfPoints[1].x, this.scarfPoints[1].y,
+        this.scarfPoints[2].x, this.scarfPoints[2].y
+      );
+      ctx.strokeStyle = PALETTE.teal;
+      ctx.lineWidth = 5;
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      // Contact shadow beneath feet
+      if (this.grounded) {
+        ctx.fillStyle = "rgba(0, 0, 0, 0.42)";
+        ctx.beginPath();
+        ctx.ellipse(this.x, this.y, 14, 3.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Apply squash-and-stretch pivoted at feet
+      ctx.translate(this.x, this.y);
+      ctx.scale(this.scaleX, this.scaleY);
+
+      // Animated legs
+      const swing = this.grounded ? Math.sin(this.walkCycle) * 7 : 4;
+      ctx.strokeStyle = PALETTE.brassDark;
+      ctx.lineWidth = 4.5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-4, -14);
+      ctx.lineTo(-4 + swing, -2);
+      ctx.moveTo(4, -14);
+      ctx.lineTo(4 - swing, -2);
+      ctx.stroke();
+
+      // Torso chassis (antique brass & ivory)
+      drawRoundedRect(ctx, -10, -30, 20, 19, 6);
+      const bodyGrad = ctx.createLinearGradient(-10, -30, 10, -11);
+      bodyGrad.addColorStop(0, PALETTE.brassLight);
+      bodyGrad.addColorStop(0.55, PALETTE.brassMid);
+      bodyGrad.addColorStop(1, PALETTE.brassDark);
+      ctx.fillStyle = bodyGrad;
+      ctx.fill();
+      ctx.strokeStyle = "#fff1cf";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Chest resonance core dot
+      ctx.beginPath();
+      ctx.arc(0, -21, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = PALETTE.teal;
+      ctx.fill();
+
+      // Head dome
+      ctx.beginPath();
+      ctx.arc(0, -36, 9, 0, Math.PI * 2);
+      ctx.fillStyle = PALETTE.ivory;
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.brassMid;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Expressive glowing teal visor eye facing movement direction
+      ctx.fillStyle = "#101820";
+      drawRoundedRect(ctx, this.facing > 0 ? 0 : -8, -39, 8, 5.5, 2.5);
+      ctx.fill();
+      ctx.fillStyle = PALETTE.teal;
+      ctx.beginPath();
+      ctx.arc(this.facing > 0 ? 5.2 : -5.2, -36.2, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
   // ------------------------------------------------------------------------
   // 6. MAIN GAME CLASS
   // ------------------------------------------------------------------------
@@ -1314,6 +1616,7 @@
 
       this.audio = new AudioEngine();
       this.string = new MonochordString();
+      this.player = new PlayerCharacter(240, 570);
 
       this.state = STATE.MAIN_MENU;
       this.prevPlayState = STATE.GAMEPLAY;
@@ -1543,6 +1846,12 @@
           const pluckPos = clamp((x - STRING_CONFIG.xLeft) / activeLen, 0.1, 0.9);
           this.pluck(pluckPos);
         }
+        return;
+      }
+
+      // Clicking elsewhere moves the playable 2D character (and jumps if clicked above)
+      if (y > 68 && y < LOGICAL_HEIGHT - 44) {
+        this.player.setMouseTarget(x, y);
       }
     }
 
@@ -1632,8 +1941,9 @@
         return;
       }
 
-      // Pluck keys
+      // Jump & pluck keys
       if (code === "Space" || code === "Enter" || code === "ArrowUp" || code === "KeyW") {
+        this.player.requestJump();
         this.pluck(0.35);
         return;
       }
@@ -1983,6 +2293,23 @@
         }
       }
 
+      // Update playable 2D character (walking, jumping, gravity & platform collision)
+      if (this.state === STATE.GAMEPLAY || this.state === STATE.FREEPLAY) {
+        const moveLeft = (this.keys.ArrowLeft || this.keys.KeyA) ? 1 : 0;
+        const moveRight = (this.keys.ArrowRight || this.keys.KeyD) ? 1 : 0;
+        const inputDir = moveRight - moveLeft;
+        const wantDrop = Boolean(this.keys.ArrowDown || this.keys.KeyS);
+
+        this.player.update(dt, inputDir, wantDrop, PLATFORMS, (lx, ly, impactVy) => {
+          this.spawnParticles(lx, ly, PALETTE.brassLight, impactVy > 420 ? 8 : 4, 0.45);
+          if (Math.abs(ly - 306) < 4) {
+            this.string.excite(0.28, 0.5, PALETTE.teal, false);
+          }
+        });
+      } else if (this.state === STATE.MAIN_MENU || this.state === STATE.LEVEL_SELECT) {
+        this.player.update(dt, 0, false, PLATFORMS, null);
+      }
+
       // Update string physics
       if (this.state !== STATE.PAUSE) {
         this.string.update(dt);
@@ -2078,6 +2405,21 @@
 
       // Layer 6: Monochord Nut, Fixed Bridge, String & Movable Bridge
       this.drawStringAndHardware(ctx);
+
+      // Layer 6.5: Playable 2D kinetic automaton character + mid-tower step platforms
+      ctx.save();
+      for (let i = 0; i < PLATFORMS.length; i++) {
+        const p = PLATFORMS[i];
+        if (p.kind !== "step") continue;
+        drawRoundedRect(ctx, p.x, p.y, p.w, p.h, 3);
+        ctx.fillStyle = "rgba(38, 34, 28, 0.92)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(217, 167, 90, 0.45)";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+      ctx.restore();
+      this.player.render(ctx);
 
       // Layer 7: Sparks & particles
       this.drawParticles(ctx);
