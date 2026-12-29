@@ -2436,7 +2436,8 @@
         const mult = Math.min(8, 1 + Math.floor(this.combo / 3));
         const timeBonus = Math.round((this.targetTimer / this.targetDuration) * 120);
         const kineticBonus = this.crankActivated ? 1.2 : 1.0;
-        const gained = Math.round((300 + timeBonus) * mult * kineticBonus);
+        const mirrorBonus = this.mirrors.every((m) => m.switchOn) ? 1.15 : 1.0;
+        const gained = Math.round((300 + timeBonus) * mult * kineticBonus * mirrorBonus);
         this.score += gained;
         if (this.score > this.bestScore) {
           this.bestScore = this.score;
@@ -2789,9 +2790,25 @@
       // Layer 1: Cached soundboard + animated acoustic background
       this.background.render(ctx);
 
-      // Layer 2: Reactive harmonic chamber resonators & interactive mirror panels
+      // Layer 2: Reactive harmonic chamber resonators, mirror panels & converged beam
       this.drawResonators(ctx);
       if (this.state === STATE.GAMEPLAY || this.state === STATE.FREEPLAY) {
+        const alignedCount = this.mirrors.filter((m) => m.step % 2 === 1).length;
+        // Draw subtle reflected harmonic beams from toggled mirrors toward the rosette center
+        ctx.save();
+        for (let i = 0; i < this.mirrors.length; i++) {
+          const m = this.mirrors[i];
+          if (!m.switchOn) continue;
+          ctx.beginPath();
+          ctx.moveTo(m.x, m.y);
+          ctx.lineTo(LOGICAL_WIDTH / 2, STRING_CONFIG.y);
+          ctx.strokeStyle = alignedCount === 3 ? PALETTE.brassLight : PALETTE.teal;
+          ctx.globalAlpha = alignedCount === 3 ? 0.24 : 0.11;
+          ctx.lineWidth = alignedCount === 3 ? 2.4 : 1.3;
+          ctx.stroke();
+        }
+        ctx.restore();
+
         for (let i = 0; i < this.mirrors.length; i++) {
           this.mirrors[i].render(ctx);
         }
