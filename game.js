@@ -1775,9 +1775,11 @@
       this.flashAlpha = 0;
       this.flashColor = PALETTE.teal;
 
-      // Momentum-crank flywheel state
+      // Momentum-crank flywheel & mechanical activation state
       this.crankAngle = 0;
       this.crankVelocity = 0.85; // Gentle wind-driven idle rotation (rad/s)
+      this.crankActivated = false;
+      this.playerMomentum = 0;
 
       // Designated mechanical tracks & movable bridges
       this.secondaryBridge = new MovableBridge({
@@ -2251,7 +2253,8 @@
         if (this.combo > this.maxCombo) this.maxCombo = this.combo;
         const mult = Math.min(8, 1 + Math.floor(this.combo / 3));
         const timeBonus = Math.round((this.targetTimer / this.targetDuration) * 120);
-        const gained = (300 + timeBonus) * mult;
+        const kineticBonus = this.crankActivated ? 1.2 : 1.0;
+        const gained = Math.round((300 + timeBonus) * mult * kineticBonus);
         this.score += gained;
         if (this.score > this.bestScore) {
           this.bestScore = this.score;
@@ -2280,7 +2283,8 @@
         if (this.combo > this.maxCombo) this.maxCombo = this.combo;
         const mult = Math.min(8, 1 + Math.floor(this.combo / 3));
         const timeBonus = Math.round((this.targetTimer / this.targetDuration) * 70);
-        const gained = (150 + timeBonus) * mult;
+        const kineticBonus = this.crankActivated ? 1.2 : 1.0;
+        const gained = Math.round((150 + timeBonus) * mult * kineticBonus);
         this.score += gained;
         if (this.score > this.bestScore) {
           this.bestScore = this.score;
@@ -2432,7 +2436,7 @@
         }
       }
 
-      // Wave target timer
+      // Wave target timer (slows by 30% when momentum-crank is activated!)
       if (this.state === STATE.GAMEPLAY && !this.transition.active) {
         if (this.nextTargetDelay > 0) {
           this.nextTargetDelay -= dt;
@@ -2441,7 +2445,8 @@
             this.pickNextTarget(true);
           }
         } else {
-          this.targetTimer -= dt;
+          const timeScale = this.crankActivated ? 0.70 : 1.0;
+          this.targetTimer -= dt * timeScale;
           if (this.targetTimer <= 0) {
             this.targetTimer = 0;
             this.attempts++;
@@ -2459,10 +2464,23 @@
 
         this.player.update(dt, inputDir, wantDrop, PLATFORMS, (lx, ly, impactVy) => {
           this.spawnParticles(lx, ly, PALETTE.brassLight, impactVy > 420 ? 8 : 4, 0.45);
+          // Landing hard transfers kinetic impulse into the momentum crank
+          this.crankVelocity = Math.min(14.0, this.crankVelocity + (impactVy / 520) * 1.6);
           if (Math.abs(ly - 306) < 4) {
             this.string.excite(0.28, 0.5, PALETTE.teal, false);
           }
         });
+
+        // Accumulate kinetic momentum from player movement & proximity to the crank
+        const speedNorm = clamp(Math.abs(this.player.vx) / this.player.moveSpeed, 0, 1);
+        const nearCrank = this.player.x > STRING_CONFIG.xRight - 36 && this.player.y < 580;
+        this.playerMomentum = lerp(this.playerMomentum, speedNorm, Math.min(1, dt * 6));
+        if (speedNorm > 0.15) {
+          this.crankVelocity = Math.min(14.0, this.crankVelocity + speedNorm * (nearCrank ? 5.2 : 1.8) * dt);
+        }
+        if (nearCrank && !this.player.grounded && this.player.vy < 0) {
+          this.crankVelocity = Math.min(14.0, this.crankVelocity + 4.5 * dt);
+        }
       } else if (this.state === STATE.MAIN_MENU || this.state === STATE.LEVEL_SELECT) {
         this.player.update(dt, 0, false, PLATFORMS, null);
       }
@@ -2484,7 +2502,8 @@
         this.crankAngle += this.crankVelocity * dt;
         // Rotational drag settles smoothly back toward gentle wind-driven idle speed
         const idleSpeed = 0.65 + this.background.windSpeed * 0.25;
-        this.crankVelocity = lerp(this.crankVelocity, idleSpeed, Math.min(1, dt * 1.1));
+        this.crankVelocity = lerp(this.crankVelocity, idleSpeed, Math.min(1, dt * 0.95));
+        this.crankActivated = this.crankVelocity >= 4.2;
       }
 
       // Screen shake & flash decay
@@ -3171,8 +3190,8 @@
 
       ctx.font = "bold 9px ui-monospace, Consolas, monospace";
       ctx.textAlign = "center";
-      ctx.fillStyle = PALETTE.ivoryDim;
-      ctx.fillText("CRANK", cx, cy + r + 20);
+      ctx.fillStyle = this.crankActivated ? PALETTE.teal : PALETTE.ivoryDim;
+      ctx.fillText(this.crankActivated ? "ACTIVE" : "CRANK", cx, cy + r + 20);
 
       ctx.restore();
     }
